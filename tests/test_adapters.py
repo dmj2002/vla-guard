@@ -172,6 +172,40 @@ def test_libero_wrapper_math_orient_shift_and_7dof_recovery() -> None:
     assert fake_env.closed is True
 
 
+def test_runner_passes_resolved_env_instruction_instead_of_task_id() -> None:
+    """When config passes numeric LIBERO task IDs like '0', policy must receive obs.instruction."""
+    from vla_guard.eval.runner import EvaluationRunner
+    from vla_guard.policy_server.base import BasePolicy
+    from vla_guard.schemas import ActionChunk, PerturbationConfig
+
+    seen_instructions: list[str] = []
+
+    class _SpyPolicy(BasePolicy):
+        def reset(self) -> None:
+            pass
+
+        def predict_chunk(self, obs: Observation, instruction: str) -> ActionChunk:
+            seen_instructions.append(instruction)
+            return ActionChunk(actions=[[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0]], latency_ms=1.0)
+
+    fake_env = _FakeLiberoEnv()
+    wrapper = LiberoSandboxEnv(
+        suite_name="libero_spatial",
+        env_factory=lambda _task, _seed: (fake_env, "pick up the black bowl"),
+    )
+    runner = EvaluationRunner(env=wrapper, policy=_SpyPolicy(), max_steps=2)
+    ep = runner.run_episode(
+        episode_id=0,
+        task="0",
+        seed=0,
+        perturbation_cfg=PerturbationConfig(enabled=False),
+        guard_mode="disabled",
+    )
+    assert seen_instructions
+    assert all(instr == "pick up the black bowl" for instr in seen_instructions)
+    assert ep.task == "pick up the black bowl"
+
+
 def test_gif_recorder_and_side_by_side_export(tmp_path: Path) -> None:
     left = EpisodeGifRecorder("Left", frame_size=64)
     right = EpisodeGifRecorder("Right", frame_size=64)

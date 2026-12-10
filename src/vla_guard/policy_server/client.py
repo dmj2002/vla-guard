@@ -27,7 +27,7 @@ class RemotePolicyClient(BasePolicy):
     def __init__(
         self,
         base_url: str = "http://127.0.0.1:8000",
-        timeout_seconds: float = 30.0,
+        timeout_seconds: float = 120.0,
         image_format: str = "JPEG",
         http_client: httpx.Client | None = None,
     ) -> None:

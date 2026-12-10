@@ -96,7 +96,8 @@ class EvaluationRunner:
         self.policy.reset()
 
         obs = self.env.reset(task=task, seed=seed)
-        initial_prompt = perturber.perturb_prompt(task)
+        resolved_instruction = obs.instruction or task
+        initial_prompt = perturber.perturb_prompt(resolved_instruction)
         fsm.reset(instruction=initial_prompt)
 
         start_frame = obs.rgb_overview
@@ -218,7 +219,7 @@ class EvaluationRunner:
         mean_policy_ms = sum(policy_latencies) / len(policy_latencies) if policy_latencies else 0.0
         return EpisodeSummary(
             episode_id=episode_id,
-            task=task,
+            task=resolved_instruction,
             mode=guard_mode,
             success=success,
             aborted_safe=aborted_safe,

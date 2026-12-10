@@ -11,6 +11,22 @@
 
 ---
 
+## 真实 3D 仿真实测展示（`SmolVLA` + `LIBERO-Spatial`）
+
+通过本项目解耦式 Client-Server 策略服务，已在单卡笔记本 **NVIDIA RTX 2050（4 GB 显存）+ WSL2 Ubuntu 22.04** 上实测跑通真实 3D 机械臂闭环（`MUJOCO_GL=osmesa` + `bfloat16`）：
+
+| 实测指标 | 结果（`lerobot/smolvla_libero` · `libero_spatial` Task 0–2） |
+| :--- | :--- |
+| **干净基线成功率** | **100.0%（3 / 3 全部完成）**（平均 **109.0 步**） |
+| **实测峰值显存** | **925 MiB**（4 GB 入门消费卡轻松承载） |
+| **双进程 C/S 单步延迟** | **~81–86 ms / 步**（稳态 HTTP 往返 + GPU 推理） |
+
+<p align="center">
+  <img src="assets/libero_smolvla_baseline.gif" alt="LIBERO SmolVLA 真实 3D 仿真" width="280" />
+</p>
+
+---
+
 ## 项目背景与动机
 
 当前主流开源 VLA 模型（如 **SmolVLA**、**OpenVLA**、**π0**）在标准干净测试集上表现亮眼，但一旦面临真实环境中的**分布外（OOD）扰动**——光照变化、镜头遮挡、控制延迟、物体被外力碰偏、夹爪打滑或口语化指令——策略极易陷入**原地停滞、高频震荡或反复空抓**。

@@ -50,7 +50,7 @@ vla = [
     "lerobot>=0.3.0",
 ]
 sim = [
-    "mujoco>=3.2.0",
+    "mujoco>=3.2.0,<3.4.0",
     "imageio[ffmpeg]>=2.35.0",
 ]
 dashboard = [

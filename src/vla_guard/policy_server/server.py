@@ -78,8 +78,11 @@ def run_policy_server(
     action_dim: int = 4,
     **uvicorn_kwargs: Any,
 ) -> None:
-    """Start uvicorn serving the given policy instance."""
+    """Eager-load heavy policy weights (if supported) before opening the HTTP port."""
     import uvicorn
+
+    if hasattr(policy, "load"):
+        policy.load()
 
     app = create_policy_app(
         policy=policy,

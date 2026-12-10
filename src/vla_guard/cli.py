@@ -205,7 +205,7 @@ def evaluate(
             ep.mode = str(raw.get("experiment_name", guard_mode))
             summaries.append(ep)
             if rec is not None and record_gif is not None:
-                rec.save_gif(record_gif, fps=10)
+                rec.save_gif(record_gif, fps=12, stride=2, colors=128)
                 console.print(f"[bold green]Saved HUD GIF -> {record_gif}[/bold green]")
     finally:
         if remote_client is not None:

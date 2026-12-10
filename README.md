@@ -11,6 +11,22 @@
 
 ---
 
+## Live 3D Rollout Showcase (`SmolVLA` + `LIBERO-Spatial`)
+
+Verified end-to-end via our decoupled Client-Server HTTP policy stack on a single laptop **NVIDIA RTX 2050 (4 GB VRAM)** under WSL2 (`MUJOCO_GL=osmesa`, `bfloat16` autocast):
+
+| Metric | Measured Result (`lerobot/smolvla_libero` · `libero_spatial` Tasks 0–2) |
+| :--- | :--- |
+| **Clean Baseline Success Rate** | **100.0% (3 / 3)** (avg **109.0 steps**) |
+| **Peak GPU VRAM** | **925 MiB** (fits comfortably in 4 GB consumer GPUs) |
+| **End-to-End C/S Step Latency** | **~81–86 ms / step** (steady-state HTTP + GPU inference) |
+
+<p align="center">
+  <img src="assets/libero_smolvla_baseline.gif" alt="Real 3D LIBERO SmolVLA Rollout" width="280" />
+</p>
+
+---
+
 ## Motivation
 
 Open-source Vision-Language-Action (VLA) models such as **SmolVLA**, **OpenVLA**, and **π0** achieve strong nominal success rates on clean benchmarks, yet frequently stall, oscillate, or execute empty grasps when exposed to real-world **out-of-distribution (OOD)** shifts — lighting drift, camera occlusion, actuator latency, mid-task physical disturbances, or paraphrased prompts.

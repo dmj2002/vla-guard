@@ -114,7 +114,17 @@ class LiberoSandboxEnv(BaseSandboxEnv):
             camera_widths=self.camera_resolution,
         )
         env.seed(seed)
-        init_states = task_suite.get_task_init_states(task_id)
+        init_states_path = os.path.join(
+            get_libero_path("init_states"),
+            task.problem_folder,
+            task.init_states_file,
+        )
+        try:
+            import torch
+
+            init_states = torch.load(init_states_path, weights_only=False)
+        except Exception:
+            init_states = task_suite.get_task_init_states(task_id)
         env.reset()
         if len(init_states) > 0:
             env.set_init_state(init_states[seed % len(init_states)])

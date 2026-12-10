@@ -68,6 +68,10 @@ class SmolVLAPolicyAdapter(BasePolicy):
         if self._policy is not None:
             self._discover_feature_keys()
 
+    def load(self) -> None:
+        """Eagerly load pretrained weights onto target device (used by policy server startup)."""
+        self._ensure_loaded()
+
     def _ensure_loaded(self) -> None:
         if self._policy is not None:
             return
