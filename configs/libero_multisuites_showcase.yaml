@@ -1,0 +1,24 @@
+experiment_name: libero_multisuites_showcase
+seed: 42
+backend: libero
+camera_resolution: 256
+policy: smolvla
+model_id: lerobot/smolvla_libero
+device: cuda
+max_steps: 260
+output_dir: outputs/libero_multisuites_showcase
+showcase_gif: assets/libero_multisuites_showcase.gif
+
+suites:
+  - name: libero_goal
+    label: "LIBERO-Goal (Articulated / Multi-Skill)"
+    tasks:
+      - "0"  # open the middle drawer of the cabinet
+      - "2"  # put the wine bottle on top of the cabinet
+      - "7"  # turn on the stove
+  - name: libero_object
+    label: "LIBERO-Object (Grocery Pick & Place)"
+    tasks:
+      - "0"  # pick up the alphabet soup and place it in the basket
+      - "4"  # pick up the ketchup and place it in the basket
+      - "7"  # pick up the milk and place it in the basket

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from html import escape
 
-from vla_guard.schemas import ModeMetrics
+from vla_guard.schemas import ModeMetrics, VLMDiagnosis
 
 _MODE_LABELS = {
     "clean_baseline": "Exp 1 · Clean Baseline",
@@ -17,6 +18,9 @@ _MODE_LABELS = {
     "ood_physical": "OOD · Physical Object Shift & Slip",
     "ood_prompt": "OOD · Noisy / Distractor Prompt",
     "ood_combined": "OOD · Combined 4D Stress",
+    "libero_spatial": "LIBERO-Spatial · Relational Pick & Place",
+    "libero_object": "LIBERO-Object · Diverse Grocery Manipulation",
+    "libero_goal": "LIBERO-Goal · Articulated & Multi-Skill Control",
 }
 
 _MODE_COLORS = {
@@ -30,18 +34,13 @@ _MODE_COLORS = {
     "ood_physical": "#fb7185",
     "ood_prompt": "#60a5fa",
     "ood_combined": "#ef4444",
+    "libero_spatial": "#38bdf8",
+    "libero_object": "#34d399",
+    "libero_goal": "#a78bfa",
 }
 
 
-def render_html_report(
-    metrics: list[ModeMetrics],
-    title: str = "VLA-Guard · Benchmark & Ablation Report",
-    subtitle: str = (
-        "Phase 0/1/2 Benchmark Dashboard · SmolVLA + LIBERO-Spatial OOD Stress & Recovery"
-    ),
-    repo_url: str = "https://github.com/dmj2002/vla-guard",
-) -> str:
-    """Render a self-contained static HTML page suitable for direct hosting on GitHub Pages."""
+def _render_bars_and_table(metrics: list[ModeMetrics]) -> tuple[str, str, dict[str, int]]:
     bar_rows: list[str] = []
     table_rows: list[str] = []
     taxonomy_totals: dict[str, int] = {}
@@ -88,6 +87,20 @@ def render_html_report(
             </tr>
             """
         )
+
+    return "".join(bar_rows), "".join(table_rows), taxonomy_totals
+
+
+def render_html_report(
+    metrics: list[ModeMetrics],
+    title: str = "VLA-Guard · Benchmark & Ablation Report",
+    subtitle: str = (
+        "Phase 0/1/2/3 Benchmark Dashboard · SmolVLA + LIBERO OOD Stress & Closed-Loop Recovery"
+    ),
+    repo_url: str = "https://github.com/dmj2002/vla-guard",
+) -> str:
+    """Render a self-contained single-run static HTML page suitable for GitHub Pages."""
+    bar_html, table_html, taxonomy_totals = _render_bars_and_table(metrics)
 
     ood = next((m for m in metrics if m.mode == "ood_no_guard"), None)
     ours = next((m for m in metrics if m.mode == "full_vla_guard"), None)
@@ -223,7 +236,7 @@ def render_html_report(
 
     <section class="card">
       <h2>Success Rate Across Conditions / Modes</h2>
-      {"".join(bar_rows)}
+      {bar_html}
     </section>
 
     <section class="card">
@@ -243,7 +256,7 @@ def render_html_report(
             </tr>
           </thead>
           <tbody>
-            {"".join(table_rows)}
+            {table_html}
           </tbody>
         </table>
       </div>
@@ -256,6 +269,468 @@ def render_html_report(
 
     <footer>
       Generated automatically by <code>vla-guard</code> · Hosted via GitHub Pages
+    </footer>
+  </div>
+</body>
+</html>
+"""
+
+
+def _table_wrapper(table_rows_html: str) -> str:
+    return f"""
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Condition / Mode</th>
+              <th>Episodes</th>
+              <th>Success Rate</th>
+              <th>Recovery Rate</th>
+              <th>Safe Abort</th>
+              <th>Avg Steps</th>
+              <th>Policy Latency</th>
+              <th>VLM Calls</th>
+            </tr>
+          </thead>
+          <tbody>
+            {table_rows_html}
+          </tbody>
+        </table>
+      </div>
+    """
+
+
+def render_portfolio_html(
+    recovery_metrics: list[ModeMetrics],
+    stress_metrics: list[ModeMetrics] | None = None,
+    multisuites_metrics: list[ModeMetrics] | None = None,
+    vlm_sample: VLMDiagnosis | None = None,
+    assets_base_url: str = "https://raw.githubusercontent.com/dmj2002/vla-guard/main/assets",
+    repo_url: str = "https://github.com/dmj2002/vla-guard",
+    title: str = "VLA-Guard · Embodied AI OOD Stress-Test & VLM Recovery",
+    has_multisuites_gif: bool = True,
+) -> str:
+    """Render the unified multi-phase GitHub Pages showcase portal."""
+    rec_bars, rec_table, _ = _render_bars_and_table(recovery_metrics)
+    ood = next((m for m in recovery_metrics if m.mode == "ood_no_guard"), None)
+    ours = next((m for m in recovery_metrics if m.mode == "full_vla_guard"), None)
+
+    gain_str = (
+        f"+{(ours.success_rate - ood.success_rate) * 100:.1f} pp"
+        if (ood is not None and ours is not None)
+        else "N/A"
+    )
+    vlm_calls_str = f"{ours.avg_vlm_calls:.2f} calls/ep" if ours is not None else "Event-triggered"
+
+    stress_drop_str = "100% → 0%"
+    stress_section_html = ""
+    if stress_metrics:
+        st_bars, st_table, st_tax = _render_bars_and_table(stress_metrics)
+        clean_s = next((m for m in stress_metrics if m.mode in ("clean", "clean_baseline")), None)
+        ood_only = [m for m in stress_metrics if m.mode not in ("clean", "clean_baseline")]
+        if clean_s is not None and ood_only:
+            worst_s = min(ood_only, key=lambda x: x.success_rate)
+            stress_drop_str = (
+                f"{clean_s.success_rate * 100:.0f}% → {worst_s.success_rate * 100:.0f}%"
+            )
+        tax_tags = "".join(
+            f'<span class="tag">{escape(k)}: <strong>{v}</strong></span>'
+            for k, v in sorted(st_tax.items(), key=lambda kv: -kv[1])
+        )
+        stress_section_html = f"""
+        <section class="card" id="phase2">
+          <div class="sec-head">
+            <h2>Phase 2 · 6-Condition 4D OOD Stress-Test Matrix (18 Real 3D Episodes)</h2>
+            <span class="chip">LIBERO-Spatial · lerobot/smolvla_libero</span>
+          </div>
+          <p class="sec-desc">
+            Quantifying frozen VLA brittleness across Visual, Control Latency/Noise, Physical
+            Object Shift/Slip, Prompt Distractor, and Combined 4D OOD regimes.
+            Passive Watchdog achieved <strong>100.0% recall (12/12 failures)</strong> with
+            <strong>0.0% false positive rate (0/6 clean &amp; passing rollouts)</strong>.
+          </p>
+          {st_bars}
+          {_table_wrapper(st_table)}
+          <div style="margin-top:16px;">
+            <div class="kpi-label" style="margin-bottom:8px;">Observed Failure Taxonomy</div>
+            <div class="tags">{tax_tags}</div>
+          </div>
+        </section>
+        """
+
+    multisuites_section_html = ""
+    if multisuites_metrics:
+        ms_bars, ms_table, _ = _render_bars_and_table(multisuites_metrics)
+        multisuites_section_html = f"""
+        <section class="card" id="multisuites">
+          <div class="sec-head">
+            <h2>Phase 4 · Cross-Suite Multi-Skill Generalization</h2>
+            <span class="chip">Single Decoupled Server · Zero Retraining</span>
+          </div>
+          <p class="sec-desc">
+            Evaluating one live <code>lerobot/smolvla_libero</code> policy server (925 MiB VRAM,
+            <code>bfloat16</code>) across three distinct LIBERO manipulation suites spanning
+            spatial relations, diverse grocery objects, and articulated/goal-conditioned skills.
+          </p>
+          {ms_bars}
+          {_table_wrapper(ms_table)}
+        </section>
+        """
+
+    vlm_card_html = ""
+    if vlm_sample is not None:
+        pretty_json = escape(json.dumps(vlm_sample.model_dump(), indent=2))
+        vlm_card_html = f"""
+        <section class="card" id="vlm">
+          <div class="sec-head">
+            <h2>Live Slow-Path VLM Diagnosis Inspector (Qwen3.8-Omni-Flash)</h2>
+            <span class="chip">Event-Triggered · SSE Streaming · Pydantic JSON</span>
+          </div>
+          <p class="sec-desc">
+            Invoked only when the 20Hz kinematic Watchdog fires. Four labeled views
+            (<code>Start</code>, <code>Pre-Alert</code>, <code>Current Overview</code>,
+            <code>Current Wrist</code>) are composed into one 2×2 grid and diagnosed into an
+            executable recovery primitive.
+          </p>
+          <div class="vlm-grid">
+            <div>
+              <img
+                src="{escape(assets_base_url)}/vlm_diagnosis_grid.jpg"
+                alt="2x2 Keyframe Grid sent to Qwen3.8-Omni-Flash"
+                class="media-img"
+              />
+              <div class="img-cap">
+                Actual 2×2 keyframe grid captured at step 112 (Task 2 · cookie box bowl),
+                preceding successful SO(3) 6-DoF re-anchoring and completion at step 206.
+              </div>
+            </div>
+            <div>
+              <div class="tags" style="margin-bottom:12px;">
+                <span class="tag">
+                  Failure: <strong>{escape(vlm_sample.failure_type.value)}</strong>
+                </span>
+                <span class="tag">
+                  Action:
+                  <strong style="color:#34d399;">
+                    {escape(vlm_sample.recovery_primitive.value)}
+                  </strong>
+                </span>
+                <span class="tag">Confidence: <strong>{vlm_sample.confidence:.2f}</strong></span>
+                <span class="tag">Latency: <strong>{vlm_sample.latency_ms:.0f} ms</strong></span>
+              </div>
+              <div class="callout">
+                <strong>Root Cause:</strong> {escape(vlm_sample.root_cause)}
+              </div>
+              <pre class="code-box">{pretty_json}</pre>
+            </div>
+          </div>
+        </section>
+        """
+
+    multisuites_gif_card = ""
+    if has_multisuites_gif:
+        multisuites_gif_card = f"""
+        <div class="gif-card">
+          <div class="gif-title">Cross-Suite 3D Skills · LIBERO-Goal vs LIBERO-Object</div>
+          <img
+            src="{escape(assets_base_url)}/libero_multisuites_showcase.gif"
+            alt="Cross-Suite LIBERO-Goal vs LIBERO-Object Showcase"
+            class="media-img"
+          />
+          <p class="img-cap">
+            One decoupled SmolVLA server handling articulated drawer/goal manipulation (left) and
+            diverse grocery pick-and-place into a basket (right) with zero retraining.
+          </p>
+        </div>
+        """
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{escape(title)}</title>
+  <style>
+    :root {{
+      --bg: #070d1a;
+      --card: rgba(15, 23, 42, 0.88);
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #34d399;
+      --sky: #38bdf8;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.14) 0%, transparent 42%),
+        radial-gradient(circle at 88% 8%, rgba(52, 211, 153, 0.12) 0%, transparent 40%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }}
+    .container {{ max-width: 1140px; margin: 0 auto; padding: 36px 20px 80px; }}
+    header {{ margin-bottom: 28px; }}
+    .badge {{
+      display: inline-block; padding: 4px 12px; border-radius: 999px;
+      background: rgba(52, 211, 153, 0.12); color: var(--accent);
+      border: 1px solid rgba(52, 211, 153, 0.35); font-size: 12px; font-weight: 600;
+    }}
+    h1 {{ margin: 12px 0 8px; font-size: 34px; letter-spacing: -0.02em; color: #f8fafc; }}
+    .sub {{ color: var(--muted); margin: 0 0 20px; max-width: 820px; font-size: 15px; }}
+    .nav-row {{ display: flex; flex-wrap: wrap; gap: 10px; }}
+    .btn {{
+      display: inline-block; padding: 8px 15px; border-radius: 8px; text-decoration: none;
+      background: #1e293b; color: #f8fafc; border: 1px solid #334155; font-size: 13px;
+      font-weight: 500;
+    }}
+    .btn-primary {{
+      background: rgba(52, 211, 153, 0.15); border-color: rgba(52, 211, 153, 0.5);
+      color: #6ee7b7;
+    }}
+    .btn:hover {{ border-color: var(--accent); }}
+    .kpis {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 16px; margin-bottom: 24px;
+    }}
+    .card {{
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 22px; margin-bottom: 22px;
+      backdrop-filter: blur(8px);
+    }}
+    .kpi-label {{
+      color: var(--muted); font-size: 12px;
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }}
+    .kpi-val {{ font-size: 26px; font-weight: 700; margin-top: 6px; color: #f8fafc; }}
+    .kpi-sub {{ color: var(--muted); font-size: 12px; margin-top: 4px; }}
+    .sec-head {{
+      display: flex; flex-wrap: wrap; justify-content: space-between;
+      align-items: center; gap: 10px; margin-bottom: 10px;
+    }}
+    h2 {{ margin: 0; font-size: 19px; color: #f8fafc; }}
+    .chip {{
+      font-size: 12px; color: var(--sky); background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.3); padding: 3px 10px; border-radius: 999px;
+    }}
+    .sec-desc {{ color: var(--muted); font-size: 14px; margin: 0 0 18px; }}
+    .gif-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 18px;
+    }}
+    .gif-card {{
+      background: rgba(2, 6, 23, 0.6); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px;
+    }}
+    .gif-title {{ font-size: 14px; font-weight: 600; color: #f8fafc; margin-bottom: 10px; }}
+    .media-img {{
+      width: 100%; border-radius: 8px; border: 1px solid #334155; display: block;
+    }}
+    .img-cap {{ color: var(--muted); font-size: 12.5px; margin-top: 8px; }}
+    .vlm-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 20px; align-items: start;
+    }}
+    .callout {{
+      background: rgba(56, 189, 248, 0.08); border-left: 3px solid var(--sky);
+      padding: 10px 14px; border-radius: 6px; font-size: 13.5px; margin-bottom: 12px;
+    }}
+    .code-box {{
+      background: #020617; border: 1px solid #1e293b; border-radius: 8px;
+      padding: 14px; font-size: 12.5px; overflow-x: auto; color: #cbd5e1; margin: 0;
+    }}
+    .bar-item {{ margin-bottom: 13px; }}
+    .bar-meta {{
+      display: flex; justify-content: space-between; font-size: 13.5px; margin-bottom: 5px;
+    }}
+    .bar-track {{
+      height: 11px; border-radius: 999px; background: #1e293b; overflow: hidden;
+    }}
+    .bar-fill {{ height: 100%; border-radius: 999px; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 12px; }}
+    th, td {{ padding: 10px 9px; border-bottom: 1px solid var(--border); text-align: left; }}
+    th {{ color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; }}
+    .pill {{
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      border: 1px solid; font-weight: 600; font-size: 12px;
+    }}
+    .tags {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+    .tag {{
+      background: #1e293b; border: 1px solid #334155; border-radius: 8px;
+      padding: 5px 11px; font-size: 12.5px;
+    }}
+    .arch-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px; margin-bottom: 16px;
+    }}
+    .arch-box {{
+      background: rgba(2, 6, 23, 0.55); border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px;
+    }}
+    .arch-box h3 {{ margin: 0 0 6px; font-size: 14px; color: var(--accent); }}
+    .arch-box p {{ margin: 0; font-size: 13px; color: var(--muted); }}
+    code {{ color: #7dd3fc; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }}
+    footer {{ text-align: center; color: var(--muted); font-size: 13px; margin-top: 28px; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <span class="badge">
+        Embodied AI Portfolio · Real 3D LIBERO + SmolVLA + Qwen3.8-Omni-Flash
+      </span>
+      <h1>{escape(title)}</h1>
+      <p class="sub">
+        Decoupled Client-Server OOD Stress-Testing Sandbox &amp; Hierarchical Fast-Slow VLM
+        Closed-Loop Failure Recovery verified end-to-end on a single laptop RTX 2050
+        (<strong>925 MiB peak VRAM</strong> in <code>bfloat16</code>).
+      </p>
+      <div class="nav-row">
+        <a class="btn btn-primary" href="{escape(repo_url)}" target="_blank" rel="noopener">
+          View Source on GitHub →
+        </a>
+        <a class="btn" href="#gallery">3D Video Gallery</a>
+        <a class="btn" href="#phase3">Phase 3 Recovery Ablation</a>
+        <a class="btn" href="#vlm">VLM Diagnosis Card</a>
+        <a class="btn" href="#phase2">Phase 2 OOD Matrix</a>
+        <a class="btn" href="#multisuites">Cross-Suite Skills</a>
+        <a class="btn" href="#reproduce">Reproduce &amp; Dashboard</a>
+      </div>
+    </header>
+
+    <section class="kpis">
+      <div class="card">
+        <div class="kpi-label">Real 3D Recovery Gain</div>
+        <div class="kpi-val" style="color:#34d399;">{gain_str}</div>
+        <div class="kpi-sub">0.0% → 33.3% live VLM closed-loop ({vlm_calls_str})</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">4D OOD Degradation Span</div>
+        <div class="kpi-val" style="color:#fb7185;">{stress_drop_str}</div>
+        <div class="kpi-sub">6-condition LIBERO-Spatial stress matrix (18 eps)</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">20Hz Kinematic Watchdog</div>
+        <div class="kpi-val" style="color:#38bdf8;">100% / 0%</div>
+        <div class="kpi-sub">Failure recall / clean FPR (zero privileged state)</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Edge Footprint &amp; SO(3) Reset</div>
+        <div class="kpi-val" style="color:#a78bfa;">925 MiB · 0.4°</div>
+        <div class="kpi-sub">RTX 2050 bfloat16 · 6-DoF home re-anchor (2.6 cm)</div>
+      </div>
+    </section>
+
+    <section class="card" id="gallery">
+      <div class="sec-head">
+        <h2>Real 3D LIBERO + SmolVLA Visual Showcase</h2>
+        <span class="chip">Recorded Live on RTX 2050 (MUJOCO_GL=osmesa)</span>
+      </div>
+      <div class="gif-grid">
+        <div class="gif-card">
+          <div class="gif-title">Phase 3 · OOD No-Guard (Fail) vs Full VLA-Guard (Recovered)</div>
+          <img
+            src="{escape(assets_base_url)}/libero_vla_guard_recovery.gif"
+            alt="Real 3D OOD No-Guard Fail vs Full VLA-Guard Recovery"
+            class="media-img"
+          />
+          <p class="img-cap">
+            Under early blackout + control burst + distractor prompt, No-Guard stays stalled while
+            VLA-Guard triggers live Qwen3.8-Omni-Flash + SO(3) 6-DoF re-anchoring and completes at
+            step 206.
+          </p>
+        </div>
+        <div class="gif-card">
+          <div class="gif-title">Phase 2 · Clean Baseline vs Physical Object Shift &amp; Slip</div>
+          <img
+            src="{escape(assets_base_url)}/libero_ood_failure.gif"
+            alt="Real 3D LIBERO Clean vs OOD Physical Shift Failure"
+            class="media-img"
+          />
+          <p class="img-cap">
+            Clean SmolVLA succeeds in 78 steps (left), whereas mid-approach target shift + gripper
+            slip drops raw success rate from 100% to 0% (right).
+          </p>
+        </div>
+        {multisuites_gif_card}
+      </div>
+    </section>
+
+    <section class="card" id="phase3">
+      <div class="sec-head">
+        <h2>Phase 3 · Real 3D Closed-Loop Recovery Ablation (Live Qwen3.8-Omni-Flash)</h2>
+        <span class="chip">4 Modes · 12 Real 3D Episodes · SO(3) 6-DoF Reset</span>
+      </div>
+      <p class="sec-desc">
+        Transient camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite.
+        Naive Watchdog retry without VLM prompt refinement stays at <strong>0.0%</strong>, while
+        Full VLA-Guard restores <strong>33.3%</strong> success with only <strong>1.33</strong>
+        event-triggered VLM calls per episode.
+      </p>
+      {rec_bars}
+      {_table_wrapper(rec_table)}
+    </section>
+
+    {vlm_card_html}
+
+    {stress_section_html}
+
+    {multisuites_section_html}
+
+    <section class="card" id="reproduce">
+      <div class="sec-head">
+        <h2>Core Engineering Architecture &amp; Local Reproduction</h2>
+        <span class="chip">FastAPI C/S · Pydantic v2 · Streamlit + Plotly</span>
+      </div>
+      <div class="arch-grid">
+        <div class="arch-box">
+          <h3>Client-Server Policy Isolation</h3>
+          <p>
+            Decouples PyTorch SmolVLA inference from MuJoCo rendering via FastAPI + 10-step
+            chunk batching so 4 GB consumer GPUs never OOM.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Zero-Privileged-State Guard</h3>
+          <p>
+            Watchdog, VLM Reasoner, and Recovery FSM consume only RGB + EE pose + gripper width,
+            making sim-to-ROS2 migration drop-in.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Exact SO(3) 6-DoF Re-Anchoring</h3>
+          <p>
+            Replaces unstable axis-angle subtraction near rx ≈ π with exact world-frame
+            log(R_home · R_currᵀ), converging to 0.4° / 2.6 cm in 20 steps.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Interactive Streamlit Dashboard</h3>
+          <p>
+            Inspect KPIs, Failure Taxonomy breakdowns, per-episode GIF replays, and 2×2 VLM
+            keyframe JSON diagnoses locally with one CLI command.
+          </p>
+        </div>
+      </div>
+      <pre class="code-box"># 1. Install dependencies (including Streamlit + Plotly dashboard)
+uv sync --extra dev --extra server --extra dashboard
+
+# 2. Launch interactive local telemetry &amp; VLM diagnosis dashboard
+uv run vla-guard dashboard
+
+# 3. Reproduce real 3D LIBERO + SmolVLA benchmarks on Linux / WSL2 GPU
+bash scripts/run_phase2_ood_libero.sh       # 6-condition 4D OOD matrix
+bash scripts/run_phase3_recovery_libero.sh  # Live VLM closed-loop recovery ablation
+bash scripts/run_phase4_multisuites.sh      # Cross-suite LIBERO-Goal + Object showcase</pre>
+    </section>
+
+    <footer>
+      Generated automatically by <code>vla-guard portfolio</code> · Hosted via GitHub Pages ·
+      <a href="{escape(repo_url)}" style="color:#38bdf8; text-decoration:none;">
+        dmj2002/vla-guard
+      </a>
     </footer>
   </div>
 </body>

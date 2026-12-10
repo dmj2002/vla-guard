@@ -41,14 +41,30 @@ Under transient early camera blackout + control burst (steps 0–55) + distracto
 ```json
 {
   "failure_detected": true,
-  "failure_type": "WRONG_OBJECT",
-  "root_cause": "The robot is attempting to grasp the silver bowl on the table instead of the target black bowl located on top of the cookie box.",
-  "recovery_primitive": "RE_PROMPT",
+  "failure_type": "GRASP_MISS",
+  "root_cause": "The robot arm stalled in mid-air above the workspace without reaching or grasping the target black bowl on the cookie box.",
+  "recovery_primitive": "RETREAT_AND_RETRY",
   "refined_prompt": "pick up the black bowl on the cookie box and place it on the plate",
-  "confidence": 0.95
+  "confidence": 0.95,
+  "latency_ms": 2366.81
 }
 ```
 </details>
+
+### Phase 4 · Cross-Suite Real 3D Generalization (Single Server, Zero Retraining)
+
+Using the exact same decoupled `lerobot/smolvla_libero` policy server (`925 MiB VRAM`, `bfloat16`), we evaluate across three distinct LIBERO manipulation suites spanning spatial reasoning, articulated/goal-conditioned manipulation, and diverse grocery objects:
+
+| LIBERO Suite | Sampled Skills | Success Rate | Avg Steps |
+| :--- | :--- | ---: | ---: |
+| **`libero_spatial`** | Black bowl relational pick-and-place | **100.0% (3/3)** | 109.0 |
+| **`libero_goal`** | Open middle drawer · wine bottle on cabinet · turn on stove | **100.0% (3/3)** | 105.0 |
+| **`libero_object`** | Alphabet soup · ketchup · milk into basket | **66.7% (2/3)** | 174.3 |
+
+<p align="center">
+  <img src="assets/libero_multisuites_showcase.gif" alt="Cross-Suite LIBERO-Goal Open Drawer vs LIBERO-Object Ketchup Pick-and-Place" width="540" />
+</p>
+<p align="center"><em>Left: <code>libero_goal</code> articulated drawer opening succeeds in 150 steps · Right: <code>libero_object</code> ketchup-to-basket succeeds in 137 steps via the same decoupled SmolVLA server.</em></p>
 
 ### Phase 2 · Real 6-Condition 4D OOD Stress-Test Matrix (`lerobot/smolvla_libero`, 18 Real 3D Episodes)
 
@@ -159,13 +175,26 @@ uv run vla-guard eval \
   --episodes 5
 ```
 
-### 3. Linux / WSL2 / AutoDL GPU (`SmolVLA` + `LIBERO`)
+### 3. Interactive Telemetry & VLM Diagnosis Dashboard
+
+```bash
+uv sync --extra dev --extra server --extra dashboard
+
+# Launch interactive Streamlit + Plotly replay & VLM diagnosis dashboard
+uv run vla-guard dashboard
+
+# Regenerate the unified multi-phase GitHub Pages portal (docs/index.html)
+uv run vla-guard portfolio
+```
+
+### 4. Linux / WSL2 / AutoDL GPU (`SmolVLA` + `LIBERO`)
 
 ```bash
 bash scripts/setup_gpu_linux.sh
 bash scripts/run_phase1_libero.sh          # Clean 3D baseline
 bash scripts/run_phase2_ood_libero.sh      # Resumable 6-condition 4D OOD stress matrix
 bash scripts/run_phase3_recovery_libero.sh # Live VLM closed-loop recovery ablation
+bash scripts/run_phase4_multisuites.sh     # Cross-suite LIBERO-Goal + Object showcase
 ```
 
 To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.example` to `.env` and configure `VLA_GUARD_VLM_*`.
@@ -191,8 +220,8 @@ To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.exam
 - [x] **Phase 1**: Decoupled FastAPI `policy_server` + `RemotePolicyClient`, `SmolVLAPolicyAdapter` (`LeRobot`), `LiberoSandboxEnv` (7-DoF OSC_POSE + MuJoCo shift hooks), HUD GIF recorder, and Linux/AutoDL GPU bootstrap scripts (`v0.1-mvp`).
 - [x] **Phase 2**: Resumable 6-condition 4D OOD stress-test matrix (`vla-guard stress --resume`), 10-step chunk batching, passive Failure Taxonomy classifier, real `LIBERO-Spatial + SmolVLA` degradation benchmark (`100% -> 0%`), and side-by-side 3D failure GIF (`v0.2-ood-benchmark`).
 - [x] **Phase 3**: Live `qwen3.8-omni-flash` SSE streaming VLM reasoner, exact SO(3) 6-DoF home-pose re-anchoring (`0.4°` accuracy), per-attempt Watchdog timeout clock, real 3D 4-mode recovery ablation (`0% -> 33.3%`), 2×2 keyframe diagnosis card, and side-by-side recovery GIF (`v0.3-vla-guard`).
-- [ ] **Phase 4**: Complete 4-mode ablation suite + cross-policy (ACT / Diffusion Policy) comparison + Streamlit replay dashboard.
-- [ ] **Phase 5**: GitHub Pages live benchmark portal + `v1.0.0` portfolio release.
+- [x] **Phase 4**: Pure-Python artifact loader (`loader.py`), 4-tab Streamlit + Plotly interactive telemetry/GIF/VLM inspector (`vla-guard dashboard`), cross-suite real 3D LIBERO evaluation (`libero_spatial` 100%, `libero_goal` 100%, `libero_object` 66.7%) + cross-skill GIF, and unified multi-phase GitHub Pages portal (`vla-guard portfolio`, `v0.4-dashboard-multisuites`).
+- [ ] **Phase 5**: Final README polish, `v1.0.0` portfolio release, and tailored Embodied AI resume & interview deep-dive deliverables.
 
 ---
 

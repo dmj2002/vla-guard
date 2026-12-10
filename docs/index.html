@@ -3,100 +3,239 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VLA-Guard · 4D OOD Stress-Test Benchmark</title>
+  <title>VLA-Guard · Embodied AI OOD Stress-Test &amp; VLM Recovery</title>
   <style>
     :root {
-      --bg: #0b1120;
-      --card: #111827;
-      --border: #1f2937;
-      --text: #e5e7eb;
-      --muted: #9ca3af;
+      --bg: #070d1a;
+      --card: rgba(15, 23, 42, 0.88);
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
       --accent: #34d399;
+      --sky: #38bdf8;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 45%);
+      background:
+        radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.14) 0%, transparent 42%),
+        radial-gradient(circle at 88% 8%, rgba(52, 211, 153, 0.12) 0%, transparent 40%),
+        var(--bg);
       color: var(--text);
       line-height: 1.6;
     }
-    .container { max-width: 1040px; margin: 0 auto; padding: 40px 20px 72px; }
-    header { margin-bottom: 32px; }
+    .container { max-width: 1140px; margin: 0 auto; padding: 36px 20px 80px; }
+    header { margin-bottom: 28px; }
     .badge {
-      display: inline-block; padding: 4px 10px; border-radius: 999px;
+      display: inline-block; padding: 4px 12px; border-radius: 999px;
       background: rgba(52, 211, 153, 0.12); color: var(--accent);
       border: 1px solid rgba(52, 211, 153, 0.35); font-size: 12px; font-weight: 600;
     }
-    h1 { margin: 12px 0 8px; font-size: 32px; letter-spacing: -0.02em; }
-    .sub { color: var(--muted); margin: 0 0 18px; }
+    h1 { margin: 12px 0 8px; font-size: 34px; letter-spacing: -0.02em; color: #f8fafc; }
+    .sub { color: var(--muted); margin: 0 0 20px; max-width: 820px; font-size: 15px; }
+    .nav-row { display: flex; flex-wrap: wrap; gap: 10px; }
     .btn {
-      display: inline-block; padding: 8px 16px; border-radius: 8px; text-decoration: none;
-      background: #1f2937; color: #f9fafb; border: 1px solid #374151; font-size: 14px;
+      display: inline-block; padding: 8px 15px; border-radius: 8px; text-decoration: none;
+      background: #1e293b; color: #f8fafc; border: 1px solid #334155; font-size: 13px;
+      font-weight: 500;
+    }
+    .btn-primary {
+      background: rgba(52, 211, 153, 0.15); border-color: rgba(52, 211, 153, 0.5);
+      color: #6ee7b7;
     }
     .btn:hover { border-color: var(--accent); }
     .kpis {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
       gap: 16px; margin-bottom: 24px;
     }
     .card {
-      background: rgba(17, 24, 39, 0.88); border: 1px solid var(--border);
-      border-radius: 14px; padding: 20px; margin-bottom: 20px;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 22px; margin-bottom: 22px;
+      backdrop-filter: blur(8px);
     }
-    .kpi-label { color: var(--muted); font-size: 13px; }
-    .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; color: #f9fafb; }
-    h2 { margin: 0 0 16px; font-size: 18px; }
-    .bar-item { margin-bottom: 14px; }
+    .kpi-label {
+      color: var(--muted); font-size: 12px;
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; color: #f8fafc; }
+    .kpi-sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .sec-head {
+      display: flex; flex-wrap: wrap; justify-content: space-between;
+      align-items: center; gap: 10px; margin-bottom: 10px;
+    }
+    h2 { margin: 0; font-size: 19px; color: #f8fafc; }
+    .chip {
+      font-size: 12px; color: var(--sky); background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.3); padding: 3px 10px; border-radius: 999px;
+    }
+    .sec-desc { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+    .gif-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 18px;
+    }
+    .gif-card {
+      background: rgba(2, 6, 23, 0.6); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px;
+    }
+    .gif-title { font-size: 14px; font-weight: 600; color: #f8fafc; margin-bottom: 10px; }
+    .media-img {
+      width: 100%; border-radius: 8px; border: 1px solid #334155; display: block;
+    }
+    .img-cap { color: var(--muted); font-size: 12.5px; margin-top: 8px; }
+    .vlm-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 20px; align-items: start;
+    }
+    .callout {
+      background: rgba(56, 189, 248, 0.08); border-left: 3px solid var(--sky);
+      padding: 10px 14px; border-radius: 6px; font-size: 13.5px; margin-bottom: 12px;
+    }
+    .code-box {
+      background: #020617; border: 1px solid #1e293b; border-radius: 8px;
+      padding: 14px; font-size: 12.5px; overflow-x: auto; color: #cbd5e1; margin: 0;
+    }
+    .bar-item { margin-bottom: 13px; }
     .bar-meta {
-      display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 6px;
+      display: flex; justify-content: space-between; font-size: 13.5px; margin-bottom: 5px;
     }
     .bar-track {
-      height: 12px; border-radius: 999px; background: #1f2937; overflow: hidden;
+      height: 11px; border-radius: 999px; background: #1e293b; overflow: hidden;
     }
-    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.4s ease; }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { padding: 12px 10px; border-bottom: 1px solid var(--border); text-align: left; }
-    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+    .bar-fill { height: 100%; border-radius: 999px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 12px; }
+    th, td { padding: 10px 9px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; }
     .pill {
       display: inline-block; padding: 2px 8px; border-radius: 999px;
       border: 1px solid; font-weight: 600; font-size: 12px;
     }
     .tags { display: flex; flex-wrap: wrap; gap: 8px; }
     .tag {
-      background: #1f2937; border: 1px solid #374151; border-radius: 8px;
-      padding: 6px 12px; font-size: 13px;
+      background: #1e293b; border: 1px solid #334155; border-radius: 8px;
+      padding: 5px 11px; font-size: 12.5px;
     }
-    footer { text-align: center; color: var(--muted); font-size: 13px; margin-top: 32px; }
+    .arch-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px; margin-bottom: 16px;
+    }
+    .arch-box {
+      background: rgba(2, 6, 23, 0.55); border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px;
+    }
+    .arch-box h3 { margin: 0 0 6px; font-size: 14px; color: var(--accent); }
+    .arch-box p { margin: 0; font-size: 13px; color: var(--muted); }
+    code { color: #7dd3fc; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    footer { text-align: center; color: var(--muted); font-size: 13px; margin-top: 28px; }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
-      <span class="badge">Embodied AI Portfolio · VLA-Guard Benchmark</span>
-      <h1>VLA-Guard · 4D OOD Stress-Test Benchmark</h1>
-      <p class="sub">Real 3D Benchmark · Backend: libero · Suite: libero_spatial · 3 eps/condition</p>
-      <a class="btn" href="https://github.com/dmj2002/vla-guard" target="_blank" rel="noopener">
-        View Source on GitHub →
-      </a>
+      <span class="badge">
+        Embodied AI Portfolio · Real 3D LIBERO + SmolVLA + Qwen3.8-Omni-Flash
+      </span>
+      <h1>VLA-Guard · Embodied AI OOD Stress-Test &amp; VLM Recovery</h1>
+      <p class="sub">
+        Decoupled Client-Server OOD Stress-Testing Sandbox &amp; Hierarchical Fast-Slow VLM
+        Closed-Loop Failure Recovery verified end-to-end on a single laptop RTX 2050
+        (<strong>925 MiB peak VRAM</strong> in <code>bfloat16</code>).
+      </p>
+      <div class="nav-row">
+        <a class="btn btn-primary" href="https://github.com/dmj2002/vla-guard" target="_blank" rel="noopener">
+          View Source on GitHub →
+        </a>
+        <a class="btn" href="#gallery">3D Video Gallery</a>
+        <a class="btn" href="#phase3">Phase 3 Recovery Ablation</a>
+        <a class="btn" href="#vlm">VLM Diagnosis Card</a>
+        <a class="btn" href="#phase2">Phase 2 OOD Matrix</a>
+        <a class="btn" href="#multisuites">Cross-Suite Skills</a>
+        <a class="btn" href="#reproduce">Reproduce &amp; Dashboard</a>
+      </div>
     </header>
 
     <section class="kpis">
       <div class="card">
-        <div class="kpi-label">OOD Success Rate Gain (vs No-Guard)</div>
+        <div class="kpi-label">Real 3D Recovery Gain</div>
         <div class="kpi-val" style="color:#34d399;">+33.3 pp</div>
+        <div class="kpi-sub">0.0% → 33.3% live VLM closed-loop (1.33 calls/ep)</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Post-Failure Recovery Rate (RSR)</div>
-        <div class="kpi-val" style="color:#fb7185;">33.3%</div>
+        <div class="kpi-label">4D OOD Degradation Span</div>
+        <div class="kpi-val" style="color:#fb7185;">100% → 0%</div>
+        <div class="kpi-sub">6-condition LIBERO-Spatial stress matrix (18 eps)</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Event-Triggered VLM Calls</div>
-        <div class="kpi-val">1.33 / ep</div>
+        <div class="kpi-label">20Hz Kinematic Watchdog</div>
+        <div class="kpi-val" style="color:#38bdf8;">100% / 0%</div>
+        <div class="kpi-sub">Failure recall / clean FPR (zero privileged state)</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Edge Footprint &amp; SO(3) Reset</div>
+        <div class="kpi-val" style="color:#a78bfa;">925 MiB · 0.4°</div>
+        <div class="kpi-sub">RTX 2050 bfloat16 · 6-DoF home re-anchor (2.6 cm)</div>
       </div>
     </section>
 
-    <section class="card">
-      <h2>Success Rate Across Conditions / Modes</h2>
+    <section class="card" id="gallery">
+      <div class="sec-head">
+        <h2>Real 3D LIBERO + SmolVLA Visual Showcase</h2>
+        <span class="chip">Recorded Live on RTX 2050 (MUJOCO_GL=osmesa)</span>
+      </div>
+      <div class="gif-grid">
+        <div class="gif-card">
+          <div class="gif-title">Phase 3 · OOD No-Guard (Fail) vs Full VLA-Guard (Recovered)</div>
+          <img
+            src="https://raw.githubusercontent.com/dmj2002/vla-guard/main/assets/libero_vla_guard_recovery.gif"
+            alt="Real 3D OOD No-Guard Fail vs Full VLA-Guard Recovery"
+            class="media-img"
+          />
+          <p class="img-cap">
+            Under early blackout + control burst + distractor prompt, No-Guard stays stalled while
+            VLA-Guard triggers live Qwen3.8-Omni-Flash + SO(3) 6-DoF re-anchoring and completes at
+            step 206.
+          </p>
+        </div>
+        <div class="gif-card">
+          <div class="gif-title">Phase 2 · Clean Baseline vs Physical Object Shift &amp; Slip</div>
+          <img
+            src="https://raw.githubusercontent.com/dmj2002/vla-guard/main/assets/libero_ood_failure.gif"
+            alt="Real 3D LIBERO Clean vs OOD Physical Shift Failure"
+            class="media-img"
+          />
+          <p class="img-cap">
+            Clean SmolVLA succeeds in 78 steps (left), whereas mid-approach target shift + gripper
+            slip drops raw success rate from 100% to 0% (right).
+          </p>
+        </div>
+        
+        <div class="gif-card">
+          <div class="gif-title">Cross-Suite 3D Skills · LIBERO-Goal vs LIBERO-Object</div>
+          <img
+            src="https://raw.githubusercontent.com/dmj2002/vla-guard/main/assets/libero_multisuites_showcase.gif"
+            alt="Cross-Suite LIBERO-Goal vs LIBERO-Object Showcase"
+            class="media-img"
+          />
+          <p class="img-cap">
+            One decoupled SmolVLA server handling articulated drawer/goal manipulation (left) and
+            diverse grocery pick-and-place into a basket (right) with zero retraining.
+          </p>
+        </div>
+        
+      </div>
+    </section>
+
+    <section class="card" id="phase3">
+      <div class="sec-head">
+        <h2>Phase 3 · Real 3D Closed-Loop Recovery Ablation (Live Qwen3.8-Omni-Flash)</h2>
+        <span class="chip">4 Modes · 12 Real 3D Episodes · SO(3) 6-DoF Reset</span>
+      </div>
+      <p class="sec-desc">
+        Transient camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite.
+        Naive Watchdog retry without VLM prompt refinement stays at <strong>0.0%</strong>, while
+        Full VLA-Guard restores <strong>33.3%</strong> success with only <strong>1.33</strong>
+        event-triggered VLM calls per episode.
+      </p>
       
             <div class="bar-item">
               <div class="bar-meta">
@@ -138,10 +277,7 @@
               </div>
             </div>
             
-    </section>
-
-    <section class="card">
-      <h2>Quantitative Benchmark Table</h2>
+      
       <div style="overflow-x:auto;">
         <table>
           <thead>
@@ -221,15 +357,418 @@
           </tbody>
         </table>
       </div>
+    
     </section>
 
-    <section class="card">
-      <h2>Failure Taxonomy Breakdown</h2>
-      <div class="tags"><span class="tag">GRASP_MISS: <strong>7</strong></span><span class="tag">INCOMPLETE_TIMEOUT: <strong>2</strong></span><span class="tag">OSCILLATION_LOOP: <strong>1</strong></span></div>
+    
+        <section class="card" id="vlm">
+          <div class="sec-head">
+            <h2>Live Slow-Path VLM Diagnosis Inspector (Qwen3.8-Omni-Flash)</h2>
+            <span class="chip">Event-Triggered · SSE Streaming · Pydantic JSON</span>
+          </div>
+          <p class="sec-desc">
+            Invoked only when the 20Hz kinematic Watchdog fires. Four labeled views
+            (<code>Start</code>, <code>Pre-Alert</code>, <code>Current Overview</code>,
+            <code>Current Wrist</code>) are composed into one 2×2 grid and diagnosed into an
+            executable recovery primitive.
+          </p>
+          <div class="vlm-grid">
+            <div>
+              <img
+                src="https://raw.githubusercontent.com/dmj2002/vla-guard/main/assets/vlm_diagnosis_grid.jpg"
+                alt="2x2 Keyframe Grid sent to Qwen3.8-Omni-Flash"
+                class="media-img"
+              />
+              <div class="img-cap">
+                Actual 2×2 keyframe grid captured at step 112 (Task 2 · cookie box bowl),
+                preceding successful SO(3) 6-DoF re-anchoring and completion at step 206.
+              </div>
+            </div>
+            <div>
+              <div class="tags" style="margin-bottom:12px;">
+                <span class="tag">
+                  Failure: <strong>GRASP_MISS</strong>
+                </span>
+                <span class="tag">
+                  Action:
+                  <strong style="color:#34d399;">
+                    RETREAT_AND_RETRY
+                  </strong>
+                </span>
+                <span class="tag">Confidence: <strong>0.95</strong></span>
+                <span class="tag">Latency: <strong>2367 ms</strong></span>
+              </div>
+              <div class="callout">
+                <strong>Root Cause:</strong> The robot arm stalled in mid-air above the workspace without reaching or grasping the target black bowl on the cookie box.
+              </div>
+              <pre class="code-box">{
+  &quot;failure_detected&quot;: true,
+  &quot;failure_type&quot;: &quot;GRASP_MISS&quot;,
+  &quot;root_cause&quot;: &quot;The robot arm stalled in mid-air above the workspace without reaching or grasping the target black bowl on the cookie box.&quot;,
+  &quot;recovery_primitive&quot;: &quot;RETREAT_AND_RETRY&quot;,
+  &quot;refined_prompt&quot;: &quot;pick up the black bowl on the cookie box and place it on the plate&quot;,
+  &quot;confidence&quot;: 0.95,
+  &quot;latency_ms&quot;: 2366.81
+}</pre>
+            </div>
+          </div>
+        </section>
+        
+
+    
+        <section class="card" id="phase2">
+          <div class="sec-head">
+            <h2>Phase 2 · 6-Condition 4D OOD Stress-Test Matrix (18 Real 3D Episodes)</h2>
+            <span class="chip">LIBERO-Spatial · lerobot/smolvla_libero</span>
+          </div>
+          <p class="sec-desc">
+            Quantifying frozen VLA brittleness across Visual, Control Latency/Noise, Physical
+            Object Shift/Slip, Prompt Distractor, and Combined 4D OOD regimes.
+            Passive Watchdog achieved <strong>100.0% recall (12/12 failures)</strong> with
+            <strong>0.0% false positive rate (0/6 clean &amp; passing rollouts)</strong>.
+          </p>
+          
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>Clean Baseline (No Perturbation)</span>
+                <strong>100.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:100.0%; background:#38bdf8;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>OOD · Visual Shift (Dark / Blur / Occlusion)</span>
+                <strong>33.3%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:33.3%; background:#a78bfa;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>OOD · Control Latency &amp; Action Noise</span>
+                <strong>0.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:0.0%; background:#fbbf24;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>OOD · Physical Object Shift &amp; Slip</span>
+                <strong>0.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:0.0%; background:#fb7185;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>OOD · Noisy / Distractor Prompt</span>
+                <strong>66.7%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:66.7%; background:#60a5fa;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>OOD · Combined 4D Stress</span>
+                <strong>0.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:0.0%; background:#ef4444;"></div>
+              </div>
+            </div>
+            
+          
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Condition / Mode</th>
+              <th>Episodes</th>
+              <th>Success Rate</th>
+              <th>Recovery Rate</th>
+              <th>Safe Abort</th>
+              <th>Avg Steps</th>
+              <th>Policy Latency</th>
+              <th>VLM Calls</th>
+            </tr>
+          </thead>
+          <tbody>
+            
+            <tr>
+              <td><strong>Clean Baseline (No Perturbation)</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#38bdf8; color:#38bdf8;">
+                  100.0%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>83.3</td>
+              <td>1063.3 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>OOD · Visual Shift (Dark / Blur / Occlusion)</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#a78bfa; color:#a78bfa;">
+                  33.3%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>155.0</td>
+              <td>993.8 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>OOD · Control Latency &amp; Action Noise</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#fbbf24; color:#fbbf24;">
+                  0.0%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>200.0</td>
+              <td>1089.7 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>OOD · Physical Object Shift &amp; Slip</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#fb7185; color:#fb7185;">
+                  0.0%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>200.0</td>
+              <td>954.6 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>OOD · Noisy / Distractor Prompt</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#60a5fa; color:#60a5fa;">
+                  66.7%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>129.7</td>
+              <td>917.8 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>OOD · Combined 4D Stress</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#ef4444; color:#ef4444;">
+                  0.0%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>200.0</td>
+              <td>1008.7 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+          </tbody>
+        </table>
+      </div>
+    
+          <div style="margin-top:16px;">
+            <div class="kpi-label" style="margin-bottom:8px;">Observed Failure Taxonomy</div>
+            <div class="tags"><span class="tag">SLIP_DROP: <strong>6</strong></span><span class="tag">COLLISION_STUCK: <strong>5</strong></span><span class="tag">INCOMPLETE_TIMEOUT: <strong>1</strong></span></div>
+          </div>
+        </section>
+        
+
+    
+        <section class="card" id="multisuites">
+          <div class="sec-head">
+            <h2>Phase 4 · Cross-Suite Multi-Skill Generalization</h2>
+            <span class="chip">Single Decoupled Server · Zero Retraining</span>
+          </div>
+          <p class="sec-desc">
+            Evaluating one live <code>lerobot/smolvla_libero</code> policy server (925 MiB VRAM,
+            <code>bfloat16</code>) across three distinct LIBERO manipulation suites spanning
+            spatial relations, diverse grocery objects, and articulated/goal-conditioned skills.
+          </p>
+          
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>LIBERO-Spatial · Relational Pick &amp; Place</span>
+                <strong>100.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:100.0%; background:#38bdf8;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>LIBERO-Goal · Articulated &amp; Multi-Skill Control</span>
+                <strong>100.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:100.0%; background:#a78bfa;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>LIBERO-Object · Diverse Grocery Manipulation</span>
+                <strong>66.7%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:66.7%; background:#34d399;"></div>
+              </div>
+            </div>
+            
+          
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Condition / Mode</th>
+              <th>Episodes</th>
+              <th>Success Rate</th>
+              <th>Recovery Rate</th>
+              <th>Safe Abort</th>
+              <th>Avg Steps</th>
+              <th>Policy Latency</th>
+              <th>VLM Calls</th>
+            </tr>
+          </thead>
+          <tbody>
+            
+            <tr>
+              <td><strong>LIBERO-Spatial · Relational Pick &amp; Place</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#38bdf8; color:#38bdf8;">
+                  100.0%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>109.0</td>
+              <td>137.3 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>LIBERO-Goal · Articulated &amp; Multi-Skill Control</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#a78bfa; color:#a78bfa;">
+                  100.0%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>105.0</td>
+              <td>1157.9 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>LIBERO-Object · Diverse Grocery Manipulation</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#34d399; color:#34d399;">
+                  66.7%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>174.3</td>
+              <td>859.7 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+          </tbody>
+        </table>
+      </div>
+    
+        </section>
+        
+
+    <section class="card" id="reproduce">
+      <div class="sec-head">
+        <h2>Core Engineering Architecture &amp; Local Reproduction</h2>
+        <span class="chip">FastAPI C/S · Pydantic v2 · Streamlit + Plotly</span>
+      </div>
+      <div class="arch-grid">
+        <div class="arch-box">
+          <h3>Client-Server Policy Isolation</h3>
+          <p>
+            Decouples PyTorch SmolVLA inference from MuJoCo rendering via FastAPI + 10-step
+            chunk batching so 4 GB consumer GPUs never OOM.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Zero-Privileged-State Guard</h3>
+          <p>
+            Watchdog, VLM Reasoner, and Recovery FSM consume only RGB + EE pose + gripper width,
+            making sim-to-ROS2 migration drop-in.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Exact SO(3) 6-DoF Re-Anchoring</h3>
+          <p>
+            Replaces unstable axis-angle subtraction near rx ≈ π with exact world-frame
+            log(R_home · R_currᵀ), converging to 0.4° / 2.6 cm in 20 steps.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Interactive Streamlit Dashboard</h3>
+          <p>
+            Inspect KPIs, Failure Taxonomy breakdowns, per-episode GIF replays, and 2×2 VLM
+            keyframe JSON diagnoses locally with one CLI command.
+          </p>
+        </div>
+      </div>
+      <pre class="code-box"># 1. Install dependencies (including Streamlit + Plotly dashboard)
+uv sync --extra dev --extra server --extra dashboard
+
+# 2. Launch interactive local telemetry &amp; VLM diagnosis dashboard
+uv run vla-guard dashboard
+
+# 3. Reproduce real 3D LIBERO + SmolVLA benchmarks on Linux / WSL2 GPU
+bash scripts/run_phase2_ood_libero.sh       # 6-condition 4D OOD matrix
+bash scripts/run_phase3_recovery_libero.sh  # Live VLM closed-loop recovery ablation
+bash scripts/run_phase4_multisuites.sh      # Cross-suite LIBERO-Goal + Object showcase</pre>
     </section>
 
     <footer>
-      Generated automatically by <code>vla-guard</code> · Hosted via GitHub Pages
+      Generated automatically by <code>vla-guard portfolio</code> · Hosted via GitHub Pages ·
+      <a href="https://github.com/dmj2002/vla-guard" style="color:#38bdf8; text-decoration:none;">
+        dmj2002/vla-guard
+      </a>
     </footer>
   </div>
 </body>

@@ -41,14 +41,30 @@
 ```json
 {
   "failure_detected": true,
-  "failure_type": "WRONG_OBJECT",
-  "root_cause": "The robot is attempting to grasp the silver bowl on the table instead of the target black bowl located on top of the cookie box.",
-  "recovery_primitive": "RE_PROMPT",
+  "failure_type": "GRASP_MISS",
+  "root_cause": "The robot arm stalled in mid-air above the workspace without reaching or grasping the target black bowl on the cookie box.",
+  "recovery_primitive": "RETREAT_AND_RETRY",
   "refined_prompt": "pick up the black bowl on the cookie box and place it on the plate",
-  "confidence": 0.95
+  "confidence": 0.95,
+  "latency_ms": 2366.81
 }
 ```
 </details>
+
+### Phase 4 · 跨 LIBERO Suite 多技能真实 3D 泛化（同一解耦服务、零重训）
+
+复用同一套 `lerobot/smolvla_libero` 解耦策略服务（`925 MiB` 显存、`bfloat16`），在空间关系、铰接/目标操作与多样物体抓取三大 Suite 上实测：
+
+| LIBERO 任务集 | 代表技能 | 成功率 | 平均步数 |
+| :--- | :--- | ---: | ---: |
+| **`libero_spatial`** | 空间关系识别与黑碗抓放 | **100.0% (3/3)** | 109.0 |
+| **`libero_goal`** | 拉开中层抽屉 · 红酒瓶放柜顶 · 打开炉灶开关 | **100.0% (3/3)** | 105.0 |
+| **`libero_object`** | 字母汤罐头 · 番茄酱 · 牛奶盒抓取入篮 | **66.7% (2/3)** | 174.3 |
+
+<p align="center">
+  <img src="assets/libero_multisuites_showcase.gif" alt="跨 Suite 真实 3D 对比：拉开抽屉 vs 番茄酱入篮" width="540" />
+</p>
+<p align="center"><em>左：<code>libero_goal</code> 铰接拉开中层抽屉（150 步成功） · 右：<code>libero_object</code> 抓取番茄酱放入篮中（137 步成功），均由同一解耦 SmolVLA 服务驱动。</em></p>
 
 ### Phase 2 · 真实 6 工况 4D OOD 压测基准（`lerobot/smolvla_libero`，18 个真实 3D 回合）
 
@@ -118,13 +134,26 @@ uv run vla-guard eval \
   --episodes 5
 ```
 
-### 3. Linux / WSL2 / AutoDL GPU 一键跑真实 `SmolVLA` + `LIBERO`
+### 3. 交互式遥测与 VLM 诊断看板
+
+```bash
+uv sync --extra dev --extra server --extra dashboard
+
+# 一键启动 Streamlit + Plotly 交互式看板（指标图表 + GIF 回放 + VLM 2x2 诊断核验）
+uv run vla-guard dashboard
+
+# 从实测结果一键生成融合多阶段的 GitHub Pages 静态门户 (docs/index.html)
+uv run vla-guard portfolio
+```
+
+### 4. Linux / WSL2 / AutoDL GPU 一键跑真实 `SmolVLA` + `LIBERO`
 
 ```bash
 bash scripts/setup_gpu_linux.sh
 bash scripts/run_phase1_libero.sh          # 跑干净 3D 基线
 bash scripts/run_phase2_ood_libero.sh      # 跑 6 工况 4D OOD 压测矩阵（支持断点续跑）
 bash scripts/run_phase3_recovery_libero.sh # 跑实时 VLM 闭环自恢复 4 组消融
+bash scripts/run_phase4_multisuites.sh     # 跑跨 Suite（libero_goal + libero_object）多技能实测
 ```
 
 如需接入真实 VLM API（Qwen-VL / Gemini / OpenAI / 本地 vLLM），复制 `.env.example` 为 `.env` 并填写 `VLA_GUARD_VLM_*` 环境变量即可。
@@ -148,8 +177,8 @@ bash scripts/run_phase3_recovery_libero.sh # 跑实时 VLM 闭环自恢复 4 组
 - [x] **Phase 1**：解耦式 FastAPI `policy_server` + `RemotePolicyClient`、`SmolVLAPolicyAdapter`（`LeRobot`）、`LiberoSandboxEnv`（7-DoF 动作空间与 MuJoCo 外力注入钩子）、HUD 对比 GIF 录制器及 Linux/AutoDL 一键部署脚本（`v0.1-mvp`）。
 - [x] **Phase 2**：断点续跑 6 工况 4D OOD 压测矩阵（`vla-guard stress --resume`）、10 步 Chunk 批量服务端返回、被动式 Failure Taxonomy 分析器、真实 `LIBERO-Spatial + SmolVLA` 衰减基准（`100% -> 0%`）及双屏 3D 失败对比动图（`v0.2-ood-benchmark`）。
 - [x] **Phase 3**：接入实时 `qwen3.8-omni-flash` 流式 VLM 诊断器、严格 $SO(3)$ 6-DoF 重锚定（`0.4°` 收敛）、相对超时时钟、真实 3D 4 组自恢复消融（`0% -> 33.3%`）、2×2 诊断卡片与双屏恢复对比动图（`v0.3-vla-guard`）。
-- [ ] **Phase 4**：全量 4 组消融实验 + 跨策略（ACT / Diffusion Policy）对比 + Streamlit 交互回放看板。
-- [ ] **Phase 5**：启用 GitHub Pages 在线展示页 + 发布 `v1.0.0` 完整求职作品集。
+- [x] **Phase 4**：纯 Python 遥测加载层（`loader.py`）、4 页签 Streamlit + Plotly 交互回放与 VLM 诊断看板（`vla-guard dashboard`）、跨 Suite 真实 3D 评测（`libero_spatial` 100% / `libero_goal` 100% / `libero_object` 66.7%）与跨技能动图、融合多阶段结果的统一版 GitHub Pages 展示门户（`vla-guard portfolio`，`v0.4-dashboard-multisuites`）。
+- [ ] **Phase 5**：最终文档润色、发布 `v1.0.0` 完整求职作品集，并输出具身智能简历 STAR 描述与面试高频深挖题库。
 
 ---
 

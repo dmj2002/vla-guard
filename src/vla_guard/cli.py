@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import typer
@@ -10,8 +12,9 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
+from vla_guard.eval.loader import load_experiment_run
 from vla_guard.eval.recorder import EpisodeGifRecorder, save_side_by_side_gif
-from vla_guard.eval.report import render_html_report
+from vla_guard.eval.report import render_html_report, render_portfolio_html
 from vla_guard.eval.runner import EvaluationRunner, aggregate_metrics
 from vla_guard.eval.stress_suite import run_stress_matrix
 from vla_guard.guard.vlm_reasoner import OpenAICompatibleVLMReasoner, RuleBasedMockReasoner
@@ -463,6 +466,117 @@ def report(
     html_out.parent.mkdir(parents=True, exist_ok=True)
     html_out.write_text(render_html_report(metrics, subtitle=subtitle), encoding="utf-8")
     console.print(f"[bold green]Rendered HTML report -> {html_out}[/bold green]")
+
+
+@app.command()
+def portfolio(
+    recovery_dir: Path = typer.Option(
+        Path("outputs/libero_phase3_recovery"),
+        "--recovery-dir",
+        help="Phase 3 recovery ablation output directory.",
+    ),
+    stress_dir: Path = typer.Option(
+        Path("outputs/libero_spatial_4d_ood_matrix"),
+        "--stress-dir",
+        help="Phase 2 4D OOD stress-test matrix output directory.",
+    ),
+    multisuites_dir: Path = typer.Option(
+        Path("outputs/libero_multisuites_showcase"),
+        "--multisuites-dir",
+        help="Phase 4 cross-suite LIBERO showcase output directory.",
+    ),
+    vlm_diagnosis_json: Path | None = typer.Option(
+        Path("outputs/libero_phase3_recovery/vlm_keyframes/call_004_step_112_diagnosis.json"),
+        "--vlm-diagnosis",
+        help="Saved VLM diagnosis JSON displayed in the Diagnosis Inspector card.",
+    ),
+    html_out: Path = typer.Option(
+        Path("docs/index.html"),
+        "--html-out",
+        help="Destination path for the unified GitHub Pages showcase.",
+    ),
+) -> None:
+    """Generate the unified multi-phase GitHub Pages portfolio portal."""
+    from vla_guard.schemas import VLMDiagnosis
+
+    rec_run = load_experiment_run(recovery_dir)
+    if not rec_run.metrics:
+        console.print(f"[red]No recovery metrics found in {recovery_dir}[/red]")
+        raise typer.Exit(code=1)
+
+    stress_metrics = load_experiment_run(stress_dir).metrics if stress_dir.is_dir() else None
+    ms_metrics = load_experiment_run(multisuites_dir).metrics if multisuites_dir.is_dir() else None
+
+    vlm_sample: VLMDiagnosis | None = None
+    if vlm_diagnosis_json is not None and vlm_diagnosis_json.is_file():
+        vlm_sample = VLMDiagnosis.model_validate_json(
+            vlm_diagnosis_json.read_text(encoding="utf-8")
+        )
+    elif rec_run.vlm_artifacts:
+        vlm_sample = rec_run.vlm_artifacts[-1].diagnosis
+
+    has_ms_gif = Path("assets/libero_multisuites_showcase.gif").is_file()
+    html = render_portfolio_html(
+        recovery_metrics=rec_run.metrics,
+        stress_metrics=stress_metrics or None,
+        multisuites_metrics=ms_metrics or None,
+        vlm_sample=vlm_sample,
+        has_multisuites_gif=has_ms_gif,
+    )
+    html_out.parent.mkdir(parents=True, exist_ok=True)
+    html_out.write_text(html, encoding="utf-8")
+    console.print(f"[bold green]Rendered unified portfolio portal -> {html_out}[/bold green]")
+
+
+@app.command()
+def dashboard(
+    outputs_dir: Path = typer.Option(
+        Path("outputs"),
+        "--outputs-dir",
+        "-o",
+        help="Root directory containing VLA-Guard experiment output folders.",
+    ),
+    assets_dir: Path = typer.Option(
+        Path("assets"),
+        "--assets-dir",
+        help="Directory containing portfolio showcase GIFs.",
+    ),
+    port: int = typer.Option(8501, "--port", help="Streamlit server port."),
+    headless: bool = typer.Option(
+        False, "--headless", help="Run Streamlit without automatically opening a browser."
+    ),
+) -> None:
+    """Launch the interactive Streamlit telemetry & replay dashboard."""
+    app_path = Path("dashboard/app.py")
+    if not app_path.is_file():
+        app_path = Path(__file__).resolve().parents[2] / "dashboard" / "app.py"
+    if not app_path.is_file():
+        console.print("[red]Could not locate dashboard/app.py.[/red]")
+        raise typer.Exit(code=1)
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(app_path),
+        "--server.port",
+        str(port),
+    ]
+    if headless:
+        cmd.extend(["--server.headless", "true"])
+    cmd.extend(["--", "--outputs-dir", str(outputs_dir), "--assets-dir", str(assets_dir)])
+
+    console.print(
+        f"[bold cyan]Launching VLA-Guard Dashboard[/bold cyan] at http://localhost:{port}"
+    )
+    try:
+        subprocess.run(cmd, check=True)
+    except FileNotFoundError as exc:
+        console.print(
+            "[red]Streamlit is not installed. Run `uv sync --extra dashboard` first.[/red]"
+        )
+        raise typer.Exit(code=1) from exc
 
 
 if __name__ == "__main__":
