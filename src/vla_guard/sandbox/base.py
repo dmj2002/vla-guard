@@ -12,6 +12,9 @@ from vla_guard.schemas import Observation
 class BaseSandboxEnv(ABC):
     """Unified simulation interface (implemented by MockManipulationEnv and LIBERO wrapper)."""
 
+    action_dim: int = 4
+    gripper_open_cmd: float = 1.0
+
     @abstractmethod
     def reset(self, task: str, seed: int = 0) -> Observation:
         """Reset environment state and return the initial observation."""

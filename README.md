@@ -65,21 +65,46 @@ flowchart LR
 
 ---
 
-## Quickstart (Zero-GPU Local Verification)
+## Quickstart
 
 Requires [uv](https://docs.astral.sh/uv/) and Python `3.10–3.12`:
+
+### 1. Local Zero-GPU Verification & Demo GIF
 
 ```bash
 git clone https://github.com/dmj2002/vla-guard.git
 cd vla-guard
-uv sync --extra dev
+uv sync --extra dev --extra server
 
-# Run lint & unit/e2e test suite
+# Run lint & unit/integration test suite
 uv run ruff check .
 uv run pytest -v
 
-# Run the 4-mode ablation demo and regenerate the GitHub Pages HTML report
-uv run vla-guard demo --episodes 12 --html-out docs/index.html
+# Run 4-mode ablation demo, generate side-by-side GIF, and update GitHub Pages report
+uv run vla-guard demo --episodes 12 --record-gif assets/vla_guard_demo.gif --html-out docs/index.html
+```
+
+![VLA-Guard Side-by-Side Comparison](assets/vla_guard_demo.gif)
+
+### 2. Decoupled Client-Server Mode (Terminal 1 + Terminal 2)
+
+```bash
+# Terminal 1: Start Policy Inference Server (use --policy smolvla on GPU)
+uv run vla-guard serve --policy mock --host 127.0.0.1 --port 8000
+
+# Terminal 2: Run Evaluation Sandbox against the remote policy server
+uv run vla-guard eval \
+  --config configs/bench_ood_suite.yaml \
+  --policy-url http://127.0.0.1:8000 \
+  --guard-mode full_vla_guard \
+  --episodes 5
+```
+
+### 3. Linux / AutoDL GPU (`SmolVLA` + `LIBERO`)
+
+```bash
+bash scripts/setup_gpu_linux.sh
+bash scripts/run_phase1_libero.sh
 ```
 
 To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.example` to `.env` and configure `VLA_GUARD_VLM_*`.
@@ -100,7 +125,7 @@ To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.exam
 ## Project Roadmap
 
 - [x] **Phase 0**: Repository scaffolding, Pydantic contracts, 4D OOD perturbation engine, Fast-Slow Watchdog + VLM + Recovery FSM, unit/e2e tests, GitHub Actions CI, static HTML report (`docs/index.html`).
-- [ ] **Phase 1**: Client-Server ZeroMQ/FastAPI `policy_server` + `LeRobot (SmolVLA)` + `LIBERO` GPU baseline integration (`v0.1-mvp`).
+- [x] **Phase 1**: Decoupled FastAPI `policy_server` + `RemotePolicyClient`, `SmolVLAPolicyAdapter` (`LeRobot`), `LiberoSandboxEnv` (7-DoF OSC_POSE + MuJoCo shift hooks), HUD GIF recorder, and Linux/AutoDL GPU bootstrap scripts (`v0.1-mvp`).
 - [ ] **Phase 2**: Full LIBERO 4D OOD stress-test benchmark & quantitative Failure Taxonomy (`v0.2-ood-benchmark`).
 - [ ] **Phase 3**: Live VLM closed-loop recovery on LIBERO + failure-to-recovery demo GIFs (`v0.3-vla-guard`).
 - [ ] **Phase 4**: Complete 4-mode ablation suite + cross-policy (ACT / Diffusion Policy) comparison + Streamlit replay dashboard.

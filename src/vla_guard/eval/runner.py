@@ -6,10 +6,11 @@ import json
 from collections import Counter, deque
 from pathlib import Path
 
+from vla_guard.eval.recorder import EpisodeGifRecorder
 from vla_guard.guard.recovery_fsm import RecoveryConfig, RecoveryFSM
 from vla_guard.guard.vlm_reasoner import BaseVLMReasoner, RuleBasedMockReasoner
 from vla_guard.guard.watchdog import KinematicWatchdog, WatchdogConfig
-from vla_guard.policy_server.base import MockVLAPolicy
+from vla_guard.policy_server.base import BasePolicy, MockVLAPolicy
 from vla_guard.sandbox.base import BaseSandboxEnv, MockManipulationEnv
 from vla_guard.sandbox.perturbations import PerturbationPipeline
 from vla_guard.schemas import (
@@ -57,17 +58,23 @@ class EvaluationRunner:
     def __init__(
         self,
         env: BaseSandboxEnv | None = None,
-        policy: MockVLAPolicy | None = None,
+        policy: BasePolicy | None = None,
         reasoner: BaseVLMReasoner | None = None,
         watchdog_config: WatchdogConfig | None = None,
         recovery_config: RecoveryConfig | None = None,
         max_steps: int = 120,
     ) -> None:
         self.env = env or MockManipulationEnv(max_steps=max_steps)
-        self.policy = policy or MockVLAPolicy()
+        self.policy: BasePolicy = policy or MockVLAPolicy()
         self.reasoner = reasoner or RuleBasedMockReasoner()
         self.watchdog_config = watchdog_config or WatchdogConfig()
-        self.recovery_config = recovery_config or RecoveryConfig()
+        base_rec = recovery_config or RecoveryConfig()
+        self.recovery_config = base_rec.model_copy(
+            update={
+                "action_dim": self.env.action_dim,
+                "gripper_open_cmd": self.env.gripper_open_cmd,
+            }
+        )
         self.max_steps = max_steps
 
     def run_episode(
@@ -77,6 +84,7 @@ class EvaluationRunner:
         seed: int,
         perturbation_cfg: PerturbationConfig,
         guard_mode: str = "full_vla_guard",
+        recorder: EpisodeGifRecorder | None = None,
     ) -> EpisodeSummary:
         perturber = PerturbationPipeline(perturbation_cfg, seed=seed)
         perturber.reset(seed=seed)
@@ -104,17 +112,23 @@ class EvaluationRunner:
         had_failure_event = False
         success = False
         aborted_safe = False
+        banner = "Nominal policy execution"
 
         for _ in range(self.max_steps):
-            perturber.maybe_inject_physical(self.env, obs)
+            phys_event = perturber.maybe_inject_physical(self.env, obs)
+            if phys_event is not None:
+                banner = f"Injected: {phys_event}"
             perturbed_obs = perturber.perturb_observation(obs)
             frame_ring.append(perturbed_obs.rgb_overview)
 
+            frame_status = fsm.state.value
             if guard_mode in ("naive_retry", "full_vla_guard") and fsm.state == FSMState.NORMAL:
                 alert = watchdog.update(perturbed_obs)
                 if alert is not None:
                     watchdog_alerts += 1
                     had_failure_event = True
+                    frame_status = "ALERT"
+                    banner = f"Alert: {alert.trigger.value}"
                     if guard_mode == "naive_retry":
                         diagnosis = VLMDiagnosis(
                             failure_detected=True,
@@ -141,6 +155,10 @@ class EvaluationRunner:
                             current_obs=perturbed_obs,
                         )
                         vlm_latencies.append(diagnosis.latency_ms)
+                        banner = (
+                            f"VLM: {diagnosis.failure_type.value} -> "
+                            f"{diagnosis.recovery_primitive.value}"
+                        )
 
                     if diagnosis.failure_type != FailureType.NONE:
                         failure_types.append(diagnosis.failure_type)
@@ -148,12 +166,28 @@ class EvaluationRunner:
                     new_state = fsm.handle_diagnosis(diagnosis, perturbed_obs)
                     if new_state == FSMState.RECOVERING:
                         recoveries_attempted += 1
+                        frame_status = "RECOVERING"
                         if fsm.consume_flush_flag():
                             self.policy.flush_chunks()
                             perturber.flush_latency_buffer()
                     elif new_state == FSMState.ABORTED_SAFE:
                         aborted_safe = True
+                        if recorder is not None:
+                            recorder.add_frame(
+                                perturbed_obs.rgb_overview,
+                                step=obs.step,
+                                status="ABORTED_SAFE",
+                                banner="Safe abort triggered",
+                            )
                         break
+
+            if recorder is not None:
+                recorder.add_frame(
+                    perturbed_obs.rgb_overview,
+                    step=obs.step,
+                    status=frame_status,
+                    banner=banner,
+                )
 
             if fsm.state == FSMState.RECOVERING:
                 recovery_action = fsm.pop_recovery_action()
@@ -161,6 +195,7 @@ class EvaluationRunner:
                 action = recovery_action
                 if fsm.state == FSMState.NORMAL:
                     watchdog.clear_history(current_step=obs.step)
+                    banner = "Recovery complete -> resuming VLA"
             else:
                 raw_action, lat_ms = self.policy.act(perturbed_obs, fsm.active_instruction)
                 if lat_ms > 0.0:
@@ -171,6 +206,13 @@ class EvaluationRunner:
             if bool(info.get("success", False)):
                 success = True
             if done:
+                if recorder is not None:
+                    recorder.add_frame(
+                        obs.rgb_overview,
+                        step=obs.step,
+                        status="SUCCESS" if success else "ALERT",
+                        banner="Task completed!" if success else "Max steps reached (failed)",
+                    )
                 break
 
         mean_policy_ms = sum(policy_latencies) / len(policy_latencies) if policy_latencies else 0.0

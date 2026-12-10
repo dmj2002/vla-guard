@@ -24,21 +24,46 @@
 
 ---
 
-## 快速开始（本地零显卡即可验证全链路）
+## 快速开始
 
 环境依赖：[uv](https://docs.astral.sh/uv/) 与 Python `3.10–3.12`：
+
+### 1. 本地零显卡验证全链路与对比 GIF
 
 ```bash
 git clone https://github.com/dmj2002/vla-guard.git
 cd vla-guard
-uv sync --extra dev
+uv sync --extra dev --extra server
 
-# 代码规范检查与单元测试
+# 代码规范检查与单元/集成测试
 uv run ruff check .
 uv run pytest -v
 
-# 运行四组消融验证 Demo 并生成 GitHub Pages 静态评测页
-uv run vla-guard demo --episodes 12 --html-out docs/index.html
+# 运行四组消融 Demo、生成对比动图与 GitHub Pages 静态评测页
+uv run vla-guard demo --episodes 12 --record-gif assets/vla_guard_demo.gif --html-out docs/index.html
+```
+
+![VLA-Guard 对比演示](assets/vla_guard_demo.gif)
+
+### 2. Client-Server 进程解耦模式（双终端）
+
+```bash
+# 终端 1：启动独立策略推理服务（GPU 环境可切换 --policy smolvla）
+uv run vla-guard serve --policy mock --host 127.0.0.1 --port 8000
+
+# 终端 2：运行仿真沙盒连接远程策略服务
+uv run vla-guard eval \
+  --config configs/bench_ood_suite.yaml \
+  --policy-url http://127.0.0.1:8000 \
+  --guard-mode full_vla_guard \
+  --episodes 5
+```
+
+### 3. Linux / AutoDL 云端 GPU 一键跑真实 `SmolVLA` + `LIBERO`
+
+```bash
+bash scripts/setup_gpu_linux.sh
+bash scripts/run_phase1_libero.sh
 ```
 
 如需接入真实 VLM API（Qwen-VL / Gemini / OpenAI / 本地 vLLM），复制 `.env.example` 为 `.env` 并填写 `VLA_GUARD_VLM_*` 环境变量即可。
@@ -57,7 +82,7 @@ uv run vla-guard demo --episodes 12 --html-out docs/index.html
 ## 项目进度路线图
 
 - [x] **Phase 0**：工程骨架、Pydantic 契约、四维 OOD 扰动引擎、快慢双系统 Watchdog + VLM + Recovery FSM、单测与端到端测试、GitHub Actions CI、GitHub Pages 报告生成器。
-- [ ] **Phase 1**：接入 ZeroMQ/FastAPI 独立 `policy_server` + `LeRobot (SmolVLA)` + `LIBERO` GPU 基准闭环（`v0.1-mvp`）。
+- [x] **Phase 1**：解耦式 FastAPI `policy_server` + `RemotePolicyClient`、`SmolVLAPolicyAdapter`（`LeRobot`）、`LiberoSandboxEnv`（7-DoF 动作空间与 MuJoCo 外力注入钩子）、HUD 对比 GIF 录制器及 Linux/AutoDL 一键部署脚本（`v0.1-mvp`）。
 - [ ] **Phase 2**：完成 LIBERO 全量四维 OOD 压测与失败模式分类统计（`v0.2-ood-benchmark`）。
 - [ ] **Phase 3**：真实 VLM 闭环自恢复联调与“失败→诊断→自恢复”对比 GIF 录制（`v0.3-vla-guard`）。
 - [ ] **Phase 4**：全量 4 组消融实验 + 跨策略（ACT / Diffusion Policy）对比 + Streamlit 交互回放看板。

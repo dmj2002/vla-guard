@@ -18,9 +18,18 @@ class BasePolicy(ABC):
     def reset(self) -> None:
         """Reset internal policy state and flush queued action chunks."""
 
+    def flush_chunks(self) -> None:
+        """Flush buffered action chunks on recovery (defaults to full reset)."""
+        self.reset()
+
     @abstractmethod
     def predict_chunk(self, obs: Observation, instruction: str) -> ActionChunk:
         """Predict an action chunk given the current observation and language instruction."""
+
+    def act(self, obs: Observation, instruction: str) -> tuple[list[float], float]:
+        """Return a single executable action and inference latency in milliseconds."""
+        chunk = self.predict_chunk(obs, instruction)
+        return chunk.actions[0], chunk.latency_ms
 
 
 class MockVLAPolicy(BasePolicy):

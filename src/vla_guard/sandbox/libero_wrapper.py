@@ -1,0 +1,229 @@
+"""LIBERO (MuJoCo/robosuite) manipulation sandbox wrapper with physical perturbation hooks."""
+
+from __future__ import annotations
+
+import math
+import os
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+
+from vla_guard.sandbox.base import BaseSandboxEnv
+from vla_guard.schemas import Observation
+
+
+def quat_to_axis_angle(quat_xyzw: np.ndarray) -> np.ndarray:
+    """Convert a quaternion [x, y, z, w] into a 3D axis-angle rotation vector."""
+    q = np.asarray(quat_xyzw, dtype=np.float64)
+    norm = float(np.linalg.norm(q))
+    if norm < 1e-8:
+        return np.zeros(3, dtype=np.float64)
+    q = q / norm
+    w = float(np.clip(q[3], -1.0, 1.0))
+    den = math.sqrt(max(0.0, 1.0 - w * w))
+    if den < 1e-6:
+        return np.zeros(3, dtype=np.float64)
+    angle = 2.0 * math.acos(w)
+    return (q[:3] / den) * angle
+
+
+def normalize_franka_gripper(gripper_qpos: np.ndarray) -> float:
+    """Normalize Franka Emika Panda finger qpos into [0.0 (closed), 1.0 (open)]."""
+    arr = np.asarray(gripper_qpos, dtype=np.float64).ravel()
+    if arr.size >= 2:
+        width = abs(float(arr[0])) + abs(float(arr[1]))
+    elif arr.size == 1:
+        width = abs(float(arr[0])) * 2.0
+    else:
+        return 0.0
+    # Panda fingers travel ~0.04m each (0.08m total max span)
+    return float(np.clip(width / 0.08, 0.0, 1.0))
+
+
+class LiberoSandboxEnv(BaseSandboxEnv):
+    """Wraps LIBERO OffScreenRenderEnv behind VLA-Guard's BaseSandboxEnv protocol.
+
+    Action space: 7-DoF OSC_POSE [dx, dy, dz, droll, dpitch, dyaw, gripper] where
+    gripper=-1.0 opens and gripper=+1.0 closes (standard robosuite Franka convention).
+    """
+
+    action_dim: int = 7
+    gripper_open_cmd: float = -1.0
+
+    def __init__(
+        self,
+        suite_name: str = "libero_spatial",
+        camera_resolution: int = 256,
+        max_steps: int = 300,
+        rotate_180: bool = True,
+        settle_steps: int = 10,
+        env_factory: Callable[[str, int], tuple[Any, str]] | None = None,
+    ) -> None:
+        self.suite_name = suite_name
+        self.camera_resolution = camera_resolution
+        self.max_steps = max_steps
+        self.rotate_180 = rotate_180
+        self.settle_steps = settle_steps
+        self._env_factory = env_factory
+
+        self._env: Any = None
+        self._task_language: str = ""
+        self._step: int = 0
+        self._slip_override_steps: int = 0
+        self._last_raw_obs: dict[str, Any] = {}
+
+    def _build_real_libero_env(self, task_selector: str, seed: int) -> tuple[Any, str]:
+        try:
+            from libero.libero import benchmark, get_libero_path
+            from libero.libero.envs import OffScreenRenderEnv
+        except ImportError as exc:
+            raise RuntimeError(
+                "LIBERO is not installed in this environment. "
+                "Run scripts/setup_gpu_linux.sh on Ubuntu/AutoDL to install LIBERO + MuJoCo."
+            ) from exc
+
+        bench_dict = benchmark.get_benchmark_dict()
+        if self.suite_name not in bench_dict:
+            raise ValueError(f"Unknown LIBERO suite '{self.suite_name}'.")
+        task_suite = bench_dict[self.suite_name]()
+
+        task_id = 0
+        if task_selector.isdigit():
+            task_id = int(task_selector)
+        else:
+            norm_target = task_selector.replace("_", " ").strip().lower()
+            for idx in range(task_suite.n_tasks):
+                cand = task_suite.get_task(idx)
+                if (
+                    cand.name.lower() == task_selector.lower()
+                    or cand.language.strip().lower() == norm_target
+                ):
+                    task_id = idx
+                    break
+
+        task = task_suite.get_task(task_id)
+        bddl_file = os.path.join(
+            get_libero_path("bddl_files"),
+            task.problem_folder,
+            task.bddl_file,
+        )
+        env = OffScreenRenderEnv(
+            bddl_file_name=bddl_file,
+            camera_heights=self.camera_resolution,
+            camera_widths=self.camera_resolution,
+        )
+        env.seed(seed)
+        init_states = task_suite.get_task_init_states(task_id)
+        env.reset()
+        if len(init_states) > 0:
+            env.set_init_state(init_states[seed % len(init_states)])
+        return env, task.language
+
+    def reset(self, task: str, seed: int = 0) -> Observation:
+        self.close()
+        if self._env_factory is not None:
+            self._env, self._task_language = self._env_factory(task, seed)
+            raw_obs = self._env.reset()
+        else:
+            self._env, self._task_language = self._build_real_libero_env(task, seed)
+            # Let objects settle under gravity for a few zero-action steps
+            dummy = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, self.gripper_open_cmd]
+            raw_obs = {}
+            for _ in range(self.settle_steps):
+                raw_obs, _, _, _ = self._env.step(dummy)
+
+        self._step = 0
+        self._slip_override_steps = 0
+        self._last_raw_obs = raw_obs
+        return self._to_observation(raw_obs)
+
+    def step(self, action: list[float]) -> tuple[Observation, bool, dict[str, object]]:
+        if self._env is None:
+            raise RuntimeError("Call reset() before step().")
+        self._step += 1
+
+        cmd = list(action)
+        if len(cmd) == 4:
+            # Lift 4-DoF helper action into 7-DoF OSC_POSE
+            cmd = [cmd[0], cmd[1], cmd[2], 0.0, 0.0, 0.0, cmd[3]]
+
+        if self._slip_override_steps > 0:
+            self._slip_override_steps -= 1
+            cmd = [0.015, -0.015, 0.0, 0.0, 0.0, 0.0, self.gripper_open_cmd]
+
+        raw_obs, reward, env_done, raw_info = self._env.step(cmd)
+        self._last_raw_obs = raw_obs
+
+        success = bool(
+            (hasattr(self._env, "check_success") and self._env.check_success())
+            or reward >= 1.0
+            or (isinstance(raw_info, dict) and raw_info.get("success", False))
+        )
+        done = bool(success or env_done or self._step >= self.max_steps)
+        info: dict[str, object] = {
+            "success": success,
+            "reward": float(reward),
+            "env_done": bool(env_done),
+        }
+        return self._to_observation(raw_obs), done, info
+
+    def apply_object_shift(self, delta_xyz: tuple[float, float, float]) -> None:
+        """Shift the first movable free-joint object in MuJoCo state mid-episode."""
+        if self._env is None or not hasattr(self._env, "sim"):
+            return
+        sim = self._env.sim
+        model = sim.model
+        data = sim.data
+        joint_names = getattr(model, "joint_names", ())
+        for jname in joint_names:
+            lower = str(jname).lower()
+            if any(skip in lower for skip in ("robot", "gripper", "panda", "table", "cabinet")):
+                continue
+            qpos_addr = model.get_joint_qpos_addr(jname)
+            if isinstance(qpos_addr, tuple) and (qpos_addr[1] - qpos_addr[0]) == 7:
+                start = qpos_addr[0]
+                data.qpos[start : start + 3] += np.asarray(delta_xyz, dtype=np.float64)
+                sim.forward()
+                return
+
+    def force_gripper_slip(self) -> None:
+        """Trigger a 2-step open-gripper slip override during the next environment steps."""
+        self._slip_override_steps = 2
+
+    def close(self) -> None:
+        if self._env is not None and hasattr(self._env, "close"):
+            self._env.close()
+        self._env = None
+
+    def _orient_image(self, img: np.ndarray | None) -> np.ndarray | None:
+        if img is None:
+            return None
+        arr = np.asarray(img, dtype=np.uint8)
+        return arr[::-1, ::-1].copy() if self.rotate_180 else arr.copy()
+
+    def _to_observation(self, raw: dict[str, Any]) -> Observation:
+        ee_pos_arr = np.asarray(raw.get("robot0_eef_pos", [0.0, 0.0, 0.2]), dtype=np.float64)
+        ee_quat = np.asarray(raw.get("robot0_eef_quat", [0.0, 0.0, 0.0, 1.0]), dtype=np.float64)
+        gripper_qpos = np.asarray(raw.get("robot0_gripper_qpos", [0.04, -0.04]), dtype=np.float64)
+
+        axis_angle = quat_to_axis_angle(ee_quat)
+        state_8d = np.concatenate([ee_pos_arr[:3], axis_angle[:3], gripper_qpos[:2]]).tolist()
+        gripper_width = normalize_franka_gripper(gripper_qpos)
+
+        overview = self._orient_image(raw.get("agentview_image"))
+        wrist = self._orient_image(raw.get("robot0_eye_in_hand_image"))
+
+        return Observation(
+            step=self._step,
+            instruction=self._task_language,
+            ee_pos=(float(ee_pos_arr[0]), float(ee_pos_arr[1]), float(ee_pos_arr[2])),
+            gripper_width=gripper_width,
+            rgb_overview=overview,
+            rgb_wrist=wrist,
+            metadata={
+                "state": state_8d,
+                "suite_name": self.suite_name,
+                "grasped": 0.12 <= gripper_width <= 0.82,
+            },
+        )

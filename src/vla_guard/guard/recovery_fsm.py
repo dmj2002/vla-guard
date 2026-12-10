@@ -16,6 +16,8 @@ class RecoveryConfig(BaseModel):
     flush_action_chunk_on_recovery: bool = True
     abort_on_unrecoverable: bool = True
     min_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
+    action_dim: int = Field(default=4, ge=4, le=14)
+    gripper_open_cmd: float = Field(default=1.0, ge=-1.0, le=1.0)
 
 
 class RecoveryFSM:
@@ -73,9 +75,16 @@ class RecoveryFSM:
             dz_per_step = min(0.04, self.config.retreat_height_delta / self.config.retreat_steps)
             for _ in range(self.config.retreat_steps):
                 # Open gripper and lift end-effector along +Z to clear obstacles safely
-                self._recovery_actions.append([0.0, 0.0, dz_per_step, 1.0])
+                step_action = [0.0] * self.config.action_dim
+                step_action[2] = dz_per_step
+                step_action[-1] = self.config.gripper_open_cmd
+                self._recovery_actions.append(step_action)
             if diagnosis.recovery_primitive == RecoveryPrimitive.MICRO_OFFSET_RETRY:
-                self._recovery_actions.append([0.02, -0.02, 0.0, 1.0])
+                nudge = [0.0] * self.config.action_dim
+                nudge[0] = 0.02
+                nudge[1] = -0.02
+                nudge[-1] = self.config.gripper_open_cmd
+                self._recovery_actions.append(nudge)
             self.state = FSMState.RECOVERING
         else:
             self.state = FSMState.NORMAL

@@ -1,4 +1,4 @@
-"""Command-line interface for running VLA-Guard ablations and generating portfolio reports."""
+"""Command-line interface for VLA-Guard policy serving, evaluation, demos, and HTML reports."""
 
 from __future__ import annotations
 
@@ -10,8 +10,15 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
+from vla_guard.eval.recorder import EpisodeGifRecorder, save_side_by_side_gif
 from vla_guard.eval.report import render_html_report
-from vla_guard.eval.runner import EvaluationRunner
+from vla_guard.eval.runner import EvaluationRunner, aggregate_metrics
+from vla_guard.guard.vlm_reasoner import OpenAICompatibleVLMReasoner, RuleBasedMockReasoner
+from vla_guard.policy_server.base import BasePolicy, MockVLAPolicy
+from vla_guard.policy_server.client import RemotePolicyClient
+from vla_guard.policy_server.smolvla_adapter import SmolVLAPolicyAdapter
+from vla_guard.sandbox.base import BaseSandboxEnv, MockManipulationEnv
+from vla_guard.sandbox.libero_wrapper import LiberoSandboxEnv
 from vla_guard.schemas import ModeMetrics, PerturbationConfig
 
 app = typer.Typer(
@@ -20,6 +27,212 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+
+def _render_metrics_table(title: str, metrics: list[ModeMetrics]) -> None:
+    table = Table(title=title)
+    table.add_column("Mode", style="cyan", no_wrap=True)
+    table.add_column("Success Rate", justify="right", style="green")
+    table.add_column("Recovery Rate", justify="right")
+    table.add_column("Safe Abort", justify="right")
+    table.add_column("Avg Steps", justify="right")
+    table.add_column("Alerts/Ep", justify="right")
+    table.add_column("VLM Calls/Ep", justify="right")
+    table.add_column("Policy ms", justify="right")
+
+    for m in metrics:
+        table.add_row(
+            m.mode,
+            f"{m.success_rate * 100:.1f}%",
+            f"{m.recovery_success_rate * 100:.1f}%",
+            f"{m.safe_abort_rate * 100:.1f}%",
+            f"{m.avg_steps:.1f}",
+            f"{m.avg_watchdog_alerts:.2f}",
+            f"{m.avg_vlm_calls:.2f}",
+            f"{m.mean_policy_latency_ms:.2f}",
+        )
+    console.print(table)
+
+
+@app.command()
+def serve(
+    policy: str = typer.Option("mock", "--policy", "-p", help="Policy backend: mock | smolvla"),
+    model_id: str = typer.Option(
+        "lerobot/smolvla_libero",
+        "--model-id",
+        help="Hugging Face checkpoint ID when --policy=smolvla.",
+    ),
+    device: str = typer.Option("cuda", "--device", help="Inference device: cuda | cpu"),
+    dtype: str = typer.Option(
+        "bfloat16", "--dtype", help="CUDA autocast dtype: bfloat16 | float16 | float32"
+    ),
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host address."),
+    port: int = typer.Option(8000, "--port", help="Bind TCP port."),
+) -> None:
+    """Start the decoupled FastAPI VLA policy inference server."""
+    from vla_guard.policy_server.server import run_policy_server
+
+    if policy == "mock":
+        pol: BasePolicy = MockVLAPolicy()
+        name, action_dim, resolved_device = "mock_vla", 4, "cpu"
+    elif policy == "smolvla":
+        pol = SmolVLAPolicyAdapter(model_id=model_id, device=device, dtype=dtype)
+        name, action_dim, resolved_device = model_id, 7, device
+    else:
+        raise typer.BadParameter(f"Unsupported policy '{policy}'. Use 'mock' or 'smolvla'.")
+
+    console.print(
+        f"[bold cyan]Starting VLA-Guard Policy Server[/bold cyan] "
+        f"({name}, action_dim={action_dim}) at http://{host}:{port}"
+    )
+    run_policy_server(
+        policy=pol,
+        host=host,
+        port=port,
+        policy_name=name,
+        device=resolved_device,
+        action_dim=action_dim,
+    )
+
+
+@app.command(name="eval")
+def evaluate(
+    config_path: Path = typer.Option(
+        Path("configs/bench_clean.yaml"),
+        "--config",
+        "-c",
+        help="YAML benchmark config path.",
+    ),
+    backend: str = typer.Option(
+        "",
+        "--backend",
+        help="Override sandbox backend: mock | libero (defaults to YAML value).",
+    ),
+    suite: str = typer.Option(
+        "libero_spatial",
+        "--suite",
+        help="LIBERO benchmark suite when backend=libero.",
+    ),
+    policy_url: str | None = typer.Option(
+        None,
+        "--policy-url",
+        help="URL of a running `vla-guard serve` instance (e.g. http://127.0.0.1:8000).",
+    ),
+    guard_mode: str = typer.Option(
+        "disabled",
+        "--guard-mode",
+        help="Guard mode: disabled | naive_retry | full_vla_guard",
+    ),
+    reasoner: str = typer.Option(
+        "mock_vlm",
+        "--reasoner",
+        help="VLM reasoner backend: mock_vlm | openai_compatible",
+    ),
+    episodes: int | None = typer.Option(
+        None, "--episodes", "-n", help="Override number of episodes."
+    ),
+    record_gif: Path | None = typer.Option(
+        None, "--record-gif", help="Record the first episode as an annotated HUD GIF."
+    ),
+    html_out: Path | None = typer.Option(
+        None, "--html-out", help="Optional static HTML report destination."
+    ),
+) -> None:
+    """Evaluate a local or remote C/S policy against Mock or LIBERO environments."""
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    resolved_backend = backend or str(raw.get("backend", "mock"))
+    tasks: list[str] = raw.get("tasks", ["0"])
+    num_eps = episodes if episodes is not None else int(raw.get("num_episodes", 5))
+    seed = int(raw.get("seed", 42))
+    max_steps = int(raw.get("max_steps", 120))
+    pert_cfg = PerturbationConfig.model_validate(raw.get("perturbation", {}))
+    output_dir = Path(raw.get("output_dir", "outputs/eval_run"))
+
+    env: BaseSandboxEnv
+    if resolved_backend == "mock":
+        env = MockManipulationEnv(max_steps=max_steps)
+    elif resolved_backend == "libero":
+        env = LiberoSandboxEnv(
+            suite_name=str(raw.get("suite", suite)),
+            camera_resolution=int(raw.get("camera_resolution", 256)),
+            max_steps=max_steps,
+        )
+    else:
+        raise typer.BadParameter(f"Unknown backend '{resolved_backend}'. Use 'mock' or 'libero'.")
+
+    pol: BasePolicy
+    remote_client: RemotePolicyClient | None = None
+    if policy_url:
+        remote_client = RemotePolicyClient(base_url=policy_url)
+        health = remote_client.health()
+        console.print(
+            f"[green]Connected to remote policy server:[/green] "
+            f"{health.policy_name} (device={health.device}, action_dim={health.action_dim})"
+        )
+        pol = remote_client
+    elif str(raw.get("policy", "mock_vla")) == "smolvla":
+        pol = SmolVLAPolicyAdapter(
+            model_id=str(raw.get("model_id", "lerobot/smolvla_libero")),
+            device=str(raw.get("device", "cuda")),
+        )
+    else:
+        pol = MockVLAPolicy()
+
+    vlm = (
+        OpenAICompatibleVLMReasoner()
+        if reasoner == "openai_compatible"
+        else RuleBasedMockReasoner()
+    )
+    runner = EvaluationRunner(env=env, policy=pol, reasoner=vlm, max_steps=max_steps)
+
+    summaries = []
+    try:
+        for ep_idx in range(num_eps):
+            task = str(tasks[ep_idx % len(tasks)])
+            rec = (
+                EpisodeGifRecorder(label=f"{resolved_backend}:{guard_mode}")
+                if (record_gif is not None and ep_idx == 0)
+                else None
+            )
+            ep = runner.run_episode(
+                episode_id=ep_idx,
+                task=task,
+                seed=seed + ep_idx,
+                perturbation_cfg=pert_cfg,
+                guard_mode=guard_mode,
+                recorder=rec,
+            )
+            ep.mode = str(raw.get("experiment_name", guard_mode))
+            summaries.append(ep)
+            if rec is not None and record_gif is not None:
+                rec.save_gif(record_gif, fps=10)
+                console.print(f"[bold green]Saved HUD GIF -> {record_gif}[/bold green]")
+    finally:
+        if remote_client is not None:
+            remote_client.close()
+        if isinstance(env, LiberoSandboxEnv):
+            env.close()
+
+    metrics = [aggregate_metrics(str(raw.get("experiment_name", guard_mode)), summaries)]
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with (output_dir / "episodes.jsonl").open("w", encoding="utf-8") as f:
+        for ep in summaries:
+            f.write(ep.model_dump_json() + "\n")
+    with (output_dir / "summary.json").open("w", encoding="utf-8") as f:
+        json.dump([m.model_dump() for m in metrics], f, indent=2)
+
+    _render_metrics_table(f"VLA-Guard Eval ({resolved_backend})", metrics)
+
+    if html_out is not None:
+        html_out.parent.mkdir(parents=True, exist_ok=True)
+        html_out.write_text(
+            render_html_report(
+                metrics,
+                subtitle=f"Backend: {resolved_backend} · Guard: {guard_mode}",
+            ),
+            encoding="utf-8",
+        )
+        console.print(f"[bold green]Exported static HTML report -> {html_out}[/bold green]")
 
 
 @app.command()
@@ -42,8 +255,13 @@ def demo(
         "--html-out",
         help="Optional output path for the GitHub Pages static HTML report.",
     ),
+    record_gif: Path | None = typer.Option(
+        Path("assets/vla_guard_demo.gif"),
+        "--record-gif",
+        help="Optional output path for a side-by-side No-Guard vs VLA-Guard comparison GIF.",
+    ),
 ) -> None:
-    """Run the 4-mode ablation suite on the local mock sandbox and export an HTML report."""
+    """Run the 4-mode ablation suite on the local mock sandbox and export report + demo GIF."""
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     ood_cfg = PerturbationConfig.model_validate(raw.get("perturbation", {}))
     tasks = raw.get("tasks", ["pick_up_the_black_bowl_and_place_it_on_the_plate"])
@@ -58,27 +276,17 @@ def demo(
         seed=seed,
         output_dir=output_dir,
     )
+    _render_metrics_table("VLA-Guard Ablation Summary (Mock 3D Sandbox)", metrics)
 
-    table = Table(title="VLA-Guard Ablation Summary (Mock 3D Sandbox)")
-    table.add_column("Mode", style="cyan", no_wrap=True)
-    table.add_column("Success Rate", justify="right", style="green")
-    table.add_column("Recovery Rate", justify="right")
-    table.add_column("Safe Abort", justify="right")
-    table.add_column("Avg Steps", justify="right")
-    table.add_column("Alerts/Ep", justify="right")
-    table.add_column("VLM Calls/Ep", justify="right")
-
-    for m in metrics:
-        table.add_row(
-            m.mode,
-            f"{m.success_rate * 100:.1f}%",
-            f"{m.recovery_success_rate * 100:.1f}%",
-            f"{m.safe_abort_rate * 100:.1f}%",
-            f"{m.avg_steps:.1f}",
-            f"{m.avg_watchdog_alerts:.2f}",
-            f"{m.avg_vlm_calls:.2f}",
+    if record_gif is not None:
+        left_rec = EpisodeGifRecorder(label="OOD No-Guard", frame_size=220)
+        right_rec = EpisodeGifRecorder(label="Full VLA-Guard", frame_size=220)
+        runner.run_episode(0, tasks[0], seed, ood_cfg, guard_mode="disabled", recorder=left_rec)
+        runner.run_episode(
+            0, tasks[0], seed, ood_cfg, guard_mode="full_vla_guard", recorder=right_rec
         )
-    console.print(table)
+        save_side_by_side_gif(left_rec, right_rec, record_gif, fps=10)
+        console.print(f"[bold green]Saved side-by-side demo GIF -> {record_gif}[/bold green]")
 
     if html_out is not None:
         html_out.parent.mkdir(parents=True, exist_ok=True)
