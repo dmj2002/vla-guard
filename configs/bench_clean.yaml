@@ -1,0 +1,14 @@
+experiment_name: clean_baseline
+seed: 42
+backend: mock  # Switch to "libero" in Phase 1 GPU runs
+policy: mock_vla  # Switch to "smolvla" in Phase 1 GPU runs
+num_episodes: 10
+max_steps: 120
+tasks:
+  - pick_up_the_black_bowl_and_place_it_on_the_plate
+  - open_the_top_drawer_and_put_the_bowl_inside
+perturbation:
+  enabled: false
+guard:
+  enabled: false
+output_dir: outputs/clean_baseline

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VLA-Guard · Benchmark &amp; Ablation Report</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 45%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container { max-width: 1020px; margin: 0 auto; padding: 40px 20px 72px; }
+    header { margin-bottom: 32px; }
+    .badge {
+      display: inline-block; padding: 4px 10px; border-radius: 999px;
+      background: rgba(52, 211, 153, 0.12); color: var(--accent);
+      border: 1px solid rgba(52, 211, 153, 0.35); font-size: 12px; font-weight: 600;
+    }
+    h1 { margin: 12px 0 8px; font-size: 32px; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); margin: 0 0 18px; }
+    .btn {
+      display: inline-block; padding: 8px 16px; border-radius: 8px; text-decoration: none;
+      background: #1f2937; color: #f9fafb; border: 1px solid #374151; font-size: 14px;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .kpis {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 16px; margin-bottom: 24px;
+    }
+    .card {
+      background: rgba(17, 24, 39, 0.88); border: 1px solid var(--border);
+      border-radius: 14px; padding: 20px; margin-bottom: 20px;
+    }
+    .kpi-label { color: var(--muted); font-size: 13px; }
+    .kpi-val { font-size: 28px; font-weight: 700; margin-top: 6px; color: #f9fafb; }
+    h2 { margin: 0 0 16px; font-size: 18px; }
+    .bar-item { margin-bottom: 14px; }
+    .bar-meta {
+      display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 6px;
+    }
+    .bar-track {
+      height: 12px; border-radius: 999px; background: #1f2937; overflow: hidden;
+    }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.4s ease; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 12px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      border: 1px solid; font-weight: 600; font-size: 12px;
+    }
+    .tags { display: flex; flex-wrap: wrap; gap: 8px; }
+    .tag {
+      background: #1f2937; border: 1px solid #374151; border-radius: 8px;
+      padding: 6px 12px; font-size: 13px;
+    }
+    footer { text-align: center; color: var(--muted); font-size: 13px; margin-top: 32px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <span class="badge">Embodied AI Portfolio · Fast-Slow Recovery System</span>
+      <h1>VLA-Guard · Benchmark &amp; Ablation Report</h1>
+      <p class="sub">Phase 0 Pipeline Verification (Mock 3D Sandbox — LIBERO + SmolVLA GPU runs upcoming)</p>
+      <a class="btn" href="https://github.com/dmj2002/vla-guard" target="_blank" rel="noopener">
+        View Source on GitHub →
+      </a>
+    </header>
+
+    <section class="kpis">
+      <div class="card">
+        <div class="kpi-label">OOD Success Rate Gain (vs No-Guard)</div>
+        <div class="kpi-val" style="color:#34d399;">+75.0 pp</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Post-Failure Recovery Rate (RSR)</div>
+        <div class="kpi-val">75.0%</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Event-Triggered VLM Calls</div>
+        <div class="kpi-val">2.50 / ep</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Success Rate Comparison Across Ablation Modes</h2>
+      
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>Exp 1 · Clean Baseline</span>
+                <strong>100.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:100.0%; background:#38bdf8;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>Exp 2 · OOD No-Guard</span>
+                <strong>0.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:0.0%; background:#f87171;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>Exp 3 · Naive Watchdog Retry</span>
+                <strong>0.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:0.0%; background:#fbbf24;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>Exp 4 · Full VLA-Guard (Ours)</span>
+                <strong>75.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:75.0%; background:#34d399;"></div>
+              </div>
+            </div>
+            
+    </section>
+
+    <section class="card">
+      <h2>Quantitative Ablation Table</h2>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Experiment Mode</th>
+              <th>Episodes</th>
+              <th>Success Rate</th>
+              <th>Recovery Rate</th>
+              <th>Safe Abort</th>
+              <th>Avg Steps</th>
+              <th>Watchdog Alerts</th>
+              <th>VLM Calls</th>
+            </tr>
+          </thead>
+          <tbody>
+            
+            <tr>
+              <td><strong>Exp 1 · Clean Baseline</strong></td>
+              <td>12</td>
+              <td>
+                <span class="pill" style="border-color:#38bdf8; color:#38bdf8;">
+                  100.0%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>31.8</td>
+              <td>0.00</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>Exp 2 · OOD No-Guard</strong></td>
+              <td>12</td>
+              <td>
+                <span class="pill" style="border-color:#f87171; color:#f87171;">
+                  0.0%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>140.0</td>
+              <td>0.00</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>Exp 3 · Naive Watchdog Retry</strong></td>
+              <td>12</td>
+              <td>
+                <span class="pill" style="border-color:#fbbf24; color:#fbbf24;">
+                  0.0%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>100.0%</td>
+              <td>108.6</td>
+              <td>4.00</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>Exp 4 · Full VLA-Guard (Ours)</strong></td>
+              <td>12</td>
+              <td>
+                <span class="pill" style="border-color:#34d399; color:#34d399;">
+                  75.0%
+                </span>
+              </td>
+              <td>75.0%</td>
+              <td>25.0%</td>
+              <td>90.3</td>
+              <td>2.50</td>
+              <td>2.50</td>
+            </tr>
+            
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Failure Taxonomy Breakdown</h2>
+      <div class="tags"><span class="tag">GRASP_MISS: <strong>67</strong></span><span class="tag">SLIP_DROP: <strong>11</strong></span></div>
+    </section>
+
+    <footer>
+      Generated automatically by <code>vla-guard</code> · Hosted via GitHub Pages
+    </footer>
+  </div>
+</body>
+</html>

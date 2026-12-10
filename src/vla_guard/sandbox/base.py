@@ -1,0 +1,148 @@
+"""Abstract sandbox interface and deterministic mock manipulation environment."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+
+import numpy as np
+
+from vla_guard.schemas import Observation
+
+
+class BaseSandboxEnv(ABC):
+    """Unified simulation interface (implemented by MockManipulationEnv and LIBERO wrapper)."""
+
+    @abstractmethod
+    def reset(self, task: str, seed: int = 0) -> Observation:
+        """Reset environment state and return the initial observation."""
+
+    @abstractmethod
+    def step(self, action: list[float]) -> tuple[Observation, bool, dict[str, object]]:
+        """Execute an action [dx, dy, dz, ..., gripper] and return (obs, done, info)."""
+
+    @abstractmethod
+    def apply_object_shift(self, delta_xyz: tuple[float, float, float]) -> None:
+        """Inject a mid-episode physical perturbation to the target object."""
+
+    @abstractmethod
+    def force_gripper_slip(self) -> None:
+        """Simulate an unexpected mid-lift grasp slip."""
+
+
+class MockManipulationEnv(BaseSandboxEnv):
+    """Lightweight 3D pick-and-place sandbox for CPU CI, tests, and architecture verification.
+
+    Action convention: [dx, dy, dz, gripper_cmd] where gripper_cmd in [0.0 (closed), 1.0 (open)].
+    """
+
+    def __init__(self, image_size: int = 64, max_steps: int = 120) -> None:
+        self.image_size = image_size
+        self.max_steps = max_steps
+        self._rng = np.random.default_rng(0)
+        self._task = ""
+        self._step = 0
+        self._ee_pos = np.array([0.0, 0.0, 0.25], dtype=np.float64)
+        self._obj_pos = np.array([0.20, 0.10, 0.02], dtype=np.float64)
+        self._goal_pos = np.array([-0.15, 0.15, 0.02], dtype=np.float64)
+        self._gripper_width = 1.0
+        self._grasped = False
+        self._unrecoverable = False
+
+    def reset(self, task: str, seed: int = 0) -> Observation:
+        self._rng = np.random.default_rng(seed)
+        self._task = task
+        self._step = 0
+        self._ee_pos = np.array([0.0, 0.0, 0.25], dtype=np.float64)
+        jitter = self._rng.uniform(-0.02, 0.02, size=2)
+        self._obj_pos = np.array([0.20 + jitter[0], 0.10 + jitter[1], 0.02], dtype=np.float64)
+        self._goal_pos = np.array([-0.15, 0.15, 0.02], dtype=np.float64)
+        self._gripper_width = 1.0
+        self._grasped = False
+        self._unrecoverable = False
+        return self._make_obs()
+
+    def apply_object_shift(self, delta_xyz: tuple[float, float, float]) -> None:
+        if not self._grasped:
+            self._obj_pos = self._obj_pos + np.array(delta_xyz, dtype=np.float64)
+            if float(np.linalg.norm(self._obj_pos[:2])) > 0.65:
+                self._unrecoverable = True
+
+    def force_gripper_slip(self) -> None:
+        if self._grasped:
+            self._grasped = False
+            self._obj_pos[2] = 0.02
+            self._obj_pos[:2] += self._rng.uniform(-0.04, 0.04, size=2)
+            self._gripper_width = 0.02
+
+    def step(self, action: list[float]) -> tuple[Observation, bool, dict[str, object]]:
+        self._step += 1
+        delta = np.clip(np.array(action[:3], dtype=np.float64), -0.05, 0.05)
+        gripper_cmd = float(np.clip(action[-1], 0.0, 1.0))
+
+        self._ee_pos = self._ee_pos + delta
+        self._ee_pos[2] = float(np.clip(self._ee_pos[2], 0.01, 0.50))
+
+        dist_to_obj = float(np.linalg.norm(self._ee_pos - self._obj_pos))
+        if gripper_cmd < 0.3:
+            if (self._grasped or dist_to_obj < 0.045) and not self._unrecoverable:
+                self._grasped = True
+                self._gripper_width = 0.35  # Holding object width
+            else:
+                self._grasped = False
+                self._gripper_width = 0.02  # Fully closed on empty air
+        else:
+            self._grasped = False
+            self._gripper_width = 1.0
+
+        if self._grasped:
+            self._obj_pos = self._ee_pos.copy()
+        else:
+            self._obj_pos[2] = max(0.02, self._obj_pos[2] - 0.03)
+
+        dist_to_goal = float(np.linalg.norm(self._obj_pos[:2] - self._goal_pos[:2]))
+        success = (not self._grasped) and dist_to_goal < 0.05 and self._obj_pos[2] <= 0.04
+        done = success or self._step >= self.max_steps
+        info: dict[str, object] = {
+            "success": success,
+            "grasped": self._grasped,
+            "unrecoverable": self._unrecoverable,
+            "dist_to_obj": dist_to_obj,
+            "dist_to_goal": dist_to_goal,
+        }
+        return self._make_obs(), done, info
+
+    def _render_synthetic_frame(self, wrist: bool = False) -> np.ndarray:
+        """Render a tiny synthetic RGB frame encoding object/goal/EE positions."""
+        h = w = self.image_size
+        frame = np.full((h, w, 3), 230 if not wrist else 200, dtype=np.uint8)
+
+        def _to_px(xy: np.ndarray) -> tuple[int, int]:
+            px = int(np.clip((xy[0] + 0.5) * w, 3, w - 4))
+            py = int(np.clip((xy[1] + 0.5) * h, 3, h - 4))
+            return px, py
+
+        gx, gy = _to_px(self._goal_pos[:2])
+        frame[gy - 3 : gy + 4, gx - 3 : gx + 4] = [60, 179, 113]  # Goal (green)
+
+        ox, oy = _to_px(self._obj_pos[:2])
+        frame[oy - 2 : oy + 3, ox - 2 : ox + 3] = [220, 60, 60]  # Object (red)
+
+        ex, ey = _to_px(self._ee_pos[:2])
+        frame[ey - 2 : ey + 3, ex - 2 : ex + 3] = [40, 90, 220]  # EE (blue)
+        return frame
+
+    def _make_obs(self) -> Observation:
+        return Observation(
+            step=self._step,
+            instruction=self._task,
+            ee_pos=(float(self._ee_pos[0]), float(self._ee_pos[1]), float(self._ee_pos[2])),
+            gripper_width=float(self._gripper_width),
+            rgb_overview=self._render_synthetic_frame(wrist=False),
+            rgb_wrist=self._render_synthetic_frame(wrist=True),
+            metadata={
+                "obj_pos": self._obj_pos.tolist(),
+                "goal_pos": self._goal_pos.tolist(),
+                "grasped": self._grasped,
+                "unrecoverable": self._unrecoverable,
+            },
+        )

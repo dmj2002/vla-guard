@@ -1,0 +1,37 @@
+experiment_name: ood_stress_suite
+seed: 42
+backend: mock  # Switch to "libero" in Phase 1 GPU runs
+policy: mock_vla  # Switch to "smolvla" in Phase 1 GPU runs
+num_episodes: 20
+max_steps: 140
+tasks:
+  - pick_up_the_black_bowl_and_place_it_on_the_plate
+  - open_the_top_drawer_and_put_the_bowl_inside
+  - put_the_cream_cheese_in_the_bowl
+  - push_the_plate_to_the_front_of_the_stove
+perturbation:
+  enabled: true
+  visual:
+    enabled: true
+    brightness_delta: -0.25
+    gaussian_noise_std: 8.0
+    occlusion_prob: 0.15
+    occlusion_patch_ratio: 0.18
+  control:
+    enabled: true
+    action_delay_steps: 1
+    action_noise_std: 0.005
+    frame_drop_prob: 0.05
+  physical:
+    enabled: true
+    trigger_step: 15
+    object_shift_xyz: [0.06, -0.05, 0.0]
+    gripper_slip_prob: 0.25
+  prompt:
+    enabled: true
+    paraphrase_style: noisy_colloquial
+guard:
+  enabled: true
+  mode: full_vla_guard  # Options: disabled | naive_retry | full_vla_guard
+  reasoner: mock_vlm    # Options: mock_vlm | openai_compatible
+output_dir: outputs/ood_stress_suite

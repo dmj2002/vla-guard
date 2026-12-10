@@ -1,0 +1,113 @@
+# VLA-Guard
+
+**OOD Stress-Testing Sandbox & Hierarchical VLM Closed-Loop Failure Recovery for Vision-Language-Action (VLA) Robot Policies**
+
+[English](README.md) | [中文](README_CN.md)
+
+[![CI](https://github.com/dmj2002/vla-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/dmj2002/vla-guard/actions/workflows/ci.yml)
+[![Python 3.10-3.12](https://img.shields.io/badge/python-3.10%20--%203.12-blue.svg)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Portfolio Report](https://img.shields.io/badge/docs-GitHub%20Pages-34d399.svg)](https://dmj2002.github.io/vla-guard/)
+
+---
+
+## Motivation
+
+Open-source Vision-Language-Action (VLA) models such as **SmolVLA**, **OpenVLA**, and **π0** achieve strong nominal success rates on clean benchmarks, yet frequently stall, oscillate, or execute empty grasps when exposed to real-world **out-of-distribution (OOD)** shifts — lighting drift, camera occlusion, actuator latency, mid-task physical disturbances, or paraphrased prompts.
+
+Inspired by **REFLECT (CoRL 2023)**, **AHA (ICLR 2025)**, and **FailSafe (2025/2026)**, **VLA-Guard** pairs a decoupled policy evaluation sandbox with a **Fast-Slow closed-loop recovery system**:
+
+1. **4D Procedural OOD Stress-Test Engine**: Composable perturbations across **Visual**, **Control Latency/Noise**, **Physical Object Shift / Gripper Slip**, and **Prompt Paraphrase**.
+2. **20Hz Zero-Overhead Kinematic Watchdog (Fast Path)**: Uses pure proprioception (EE pose & gripper width, zero simulator privileged state) to detect `STAGNATION`, `OSCILLATION`, `GRIPPER_SLIP`, and `TIMEOUT`.
+3. **Event-Triggered VLM Failure Reasoner (Slow Path)**: Invoked only upon watchdog alert; composes a labeled 2x2 keyframe strip (Start / Pre-Alert / Overview / Wrist) and outputs strict Pydantic-validated JSON root-cause diagnoses.
+4. **Closed-Loop Recovery FSM**: Executes safe `+Z` retreat, **flushes stale VLA action-chunk queues**, refines ambiguous prompts (`RE_PROMPT`), or triggers `ABORT_SAFE` on unrecoverable workspace failures.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    subgraph Sim["Simulation & OOD Sandbox (Mock 3D / LIBERO)"]
+        Env["Manipulation Environment"]
+        Perturb["4D OOD Perturbation Pipeline"]
+        Env <--> Perturb
+    end
+
+    subgraph PolicySvc["Decoupled Policy Service (SmolVLA / ACT / Mock)"]
+        VLA["Chunking VLA Policy"]
+        Queue["Action Chunk Queue"]
+        VLA --> Queue
+    end
+
+    subgraph Guard["VLA-Guard Fast-Slow Recovery Core"]
+        Fast["Fast Watchdog (20Hz Proprioception)"]
+        Slow["Slow VLM Reasoner (Event-Triggered 2x2 Grid)"]
+        FSM["Recovery FSM (Retreat / Re-Prompt / Safe Abort)"]
+        Fast -->|"WatchdogAlert"| Slow
+        Slow -->|"VLMDiagnosis JSON"| FSM
+    end
+
+    subgraph Ops["Evaluation & Portfolio Observability"]
+        Runner["Config-Driven Ablation Runner"]
+        Report["JSONL Telemetry + Static HTML Report (docs/)"]
+        Runner --> Report
+    end
+
+    Perturb -->|"Perturbed RGB + State"| PolicySvc
+    Queue -->|"Action"| Env
+    Env -->|"EE Pose + Gripper"| Fast
+    FSM -->|"Flush Chunk Queue + Refined Prompt"| PolicySvc
+    FSM -->|"Safe Retreat Primitive"| Env
+    Env --> Ops
+    Guard --> Ops
+```
+
+---
+
+## Quickstart (Zero-GPU Local Verification)
+
+Requires [uv](https://docs.astral.sh/uv/) and Python `3.10–3.12`:
+
+```bash
+git clone https://github.com/dmj2002/vla-guard.git
+cd vla-guard
+uv sync --extra dev
+
+# Run lint & unit/e2e test suite
+uv run ruff check .
+uv run pytest -v
+
+# Run the 4-mode ablation demo and regenerate the GitHub Pages HTML report
+uv run vla-guard demo --episodes 12 --html-out docs/index.html
+```
+
+To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.example` to `.env` and configure `VLA_GUARD_VLM_*`.
+
+---
+
+## Key Engineering Design Trade-offs
+
+| Design Choice | Why It Matters in Robotics Production |
+| :--- | :--- |
+| **Fast-Slow Watchdog + VLM Split** | Calling a VLM at 20Hz breaks real-time control and burns API budget; running a `<1ms` kinematic watchdog and triggering VLM only on anomalies keeps overhead near zero (~1–2 VLM calls/episode). |
+| **Action-Chunk Queue Flushing on Recovery** | Chunking policies (SmolVLA / ACT) buffer K future actions conditioned on pre-failure states; flushing both policy chunks and control delay buffers prevents stale actions from re-colliding after retreat. |
+| **Zero Privileged State in Guard Core** | `KinematicWatchdog`, `VLMReasoner`, and `RecoveryFSM` consume only RGB + EE pose + gripper width, allowing direct migration from LIBERO simulation to ROS2 real-robot hardware. |
+| **Client-Server Policy Decoupling** | Separates PyTorch VLA inference from MuJoCo/EGL rendering to avoid low-VRAM OOMs and allow hot-swapping SmolVLA, ACT, and Diffusion Policy behind one protocol. |
+
+---
+
+## Project Roadmap
+
+- [x] **Phase 0**: Repository scaffolding, Pydantic contracts, 4D OOD perturbation engine, Fast-Slow Watchdog + VLM + Recovery FSM, unit/e2e tests, GitHub Actions CI, static HTML report (`docs/index.html`).
+- [ ] **Phase 1**: Client-Server ZeroMQ/FastAPI `policy_server` + `LeRobot (SmolVLA)` + `LIBERO` GPU baseline integration (`v0.1-mvp`).
+- [ ] **Phase 2**: Full LIBERO 4D OOD stress-test benchmark & quantitative Failure Taxonomy (`v0.2-ood-benchmark`).
+- [ ] **Phase 3**: Live VLM closed-loop recovery on LIBERO + failure-to-recovery demo GIFs (`v0.3-vla-guard`).
+- [ ] **Phase 4**: Complete 4-mode ablation suite + cross-policy (ACT / Diffusion Policy) comparison + Streamlit replay dashboard.
+- [ ] **Phase 5**: GitHub Pages live benchmark portal + `v1.0.0` portfolio release.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
