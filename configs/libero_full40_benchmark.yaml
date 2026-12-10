@@ -1,0 +1,24 @@
+experiment_name: libero_full40_benchmark
+seed: 42
+backend: libero
+camera_resolution: 256
+policy: smolvla
+model_id: lerobot/smolvla_libero
+device: cuda
+output_dir: outputs/libero_full40_benchmark
+long_horizon_gif: assets/libero_long_showcase.gif
+
+# Standard 4-suite LIBERO evaluation protocol (40/40 tasks, matching SmolVLA / OpenVLA / pi0 papers)
+suites:
+  - name: libero_spatial
+    max_steps: 280
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  - name: libero_object
+    max_steps: 280
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  - name: libero_goal
+    max_steps: 280
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  - name: libero_10
+    max_steps: 450
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]

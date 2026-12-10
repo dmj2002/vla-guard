@@ -11,20 +11,22 @@
 
 ---
 
-## Live 3D Benchmark Showcase (`SmolVLA` + `LIBERO-Spatial`)
+## Live 3D Benchmark Showcase (`SmolVLA` + Full 40-Task `LIBERO`)
 
-Verified end-to-end via our decoupled Client-Server HTTP policy stack (10-step action-chunk batching) on a single laptop **NVIDIA RTX 2050 (4 GB VRAM)** under WSL2 (`MUJOCO_GL=osmesa`, `bfloat16` autocast, **925 MiB peak VRAM**):
+Verified end-to-end across **100+ real 3D episodes** via our decoupled Client-Server HTTP policy stack (10-step action-chunk batching) on a single laptop **NVIDIA RTX 2050 (4 GB VRAM)** under WSL2 (`MUJOCO_GL=osmesa`, `bfloat16` autocast, **925 MiB peak VRAM**):
 
-### Phase 3 · Real 3D Closed-Loop Recovery Ablation (`SmolVLA` + Live `qwen3.8-omni-flash`)
+### 1. Real 3D Closed-Loop Recovery Ablation (`LIBERO-Spatial` Full 10/10 Tasks × 4 Modes = 40 Episodes)
 
-Under transient early camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite on `LIBERO-Spatial` (3 real 3D tasks × 4 modes = 12 episodes):
+Under transient early camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite across **all 10 `LIBERO-Spatial` tasks** with live **`qwen3.8-omni-flash`** SSE streaming diagnosis:
 
-| Ablation Mode | Success Rate | Recovery Rate | Avg Steps | VLM Calls / Ep |
-| :--- | ---: | ---: | ---: | ---: |
-| **Exp 1 · `clean_baseline`** (No perturbation) | **100.0% (3/3)** | — | 85.0 | 0.00 |
-| **Exp 2 · `ood_no_guard`** (No monitoring / recovery) | **0.0% (0/3)** | 0.0% | 253.3 | 0.00 |
-| **Exp 3 · `naive_retry`** (Watchdog + blind SO(3) retreat, no VLM) | **0.0% (0/3)** | 0.0% | 260.0 | 0.00 |
-| **Exp 4 · `full_vla_guard`** (Watchdog + `qwen3.8-omni-flash` + SO(3) 6-DoF Re-anchor) | **33.3% (1/3)** | **33.3%** | 242.0 | **1.33** |
+| Ablation Mode | Episodes | Success Rate | Recovery Rate (RSR) | Avg Steps | VLM Calls / Ep |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Exp 1 · `clean_baseline`** (No perturbation) | 10 | **80.0% (8/10)** | — | 128.7 | 0.00 |
+| **Exp 2 · `ood_no_guard`** (No monitoring / recovery) | 10 | **0.0% (0/10)** | 0.0% | 258.0 | 0.00 |
+| **Exp 3 · `naive_retry`** (Watchdog + blind SO(3) retreat, no VLM) | 10 | **0.0% (0/10)** | 0.0% | 260.0 | 0.00 |
+| **Exp 4 · `full_vla_guard`** (Watchdog + `qwen3.8-omni-flash` + SO(3) 6-DoF Re-anchor) | 10 | **30.0% (3/10)** | **30.0% (3/10)** | 247.6 | **1.10** |
+
+> **Key Takeaway:** Blind retreat without VLM prompt cleanup (`naive_retry`) recovers **0/10 (0.0%)**, whereas **Full VLA-Guard** recovers **3/10 (+30.0 pp — 37.5% of clean-solvable tasks: Task 3 at step 206, Task 1 at step 232, Task 8 at step 218)** while invoking the VLM only **1.10 times per episode** (0.0% clean false-positive rate across all 8 passing clean episodes).
 
 <p align="center">
   <img src="assets/libero_vla_guard_recovery.gif" alt="Real 3D OOD No-Guard Fail vs Full VLA-Guard Recovery" width="540" />
@@ -51,22 +53,25 @@ Under transient early camera blackout + control burst (steps 0–55) + distracto
 ```
 </details>
 
-### Phase 4 · Cross-Suite Real 3D Generalization (Single Server, Zero Retraining)
+### 2. Full 40/40 Standard LIBERO Benchmark (All 4 Suites, Single Decoupled Server)
 
-Using the exact same decoupled `lerobot/smolvla_libero` policy server (`925 MiB VRAM`, `bfloat16`), we evaluate across three distinct LIBERO manipulation suites spanning spatial reasoning, articulated/goal-conditioned manipulation, and diverse grocery objects:
+Using the exact same decoupled `lerobot/smolvla_libero` server (`925 MiB VRAM`, `bfloat16`, zero retraining), evaluated across **all 40 standard LIBERO tasks** (matching SmolVLA / OpenVLA / π0 suite coverage, completed in **31.0 min** on a single RTX 2050):
 
-| LIBERO Suite | Sampled Skills | Success Rate | Avg Steps |
+| LIBERO Suite | Task Scope | Success Rate | Avg Steps |
 | :--- | :--- | ---: | ---: |
-| **`libero_spatial`** | Black bowl relational pick-and-place | **100.0% (3/3)** | 109.0 |
-| **`libero_goal`** | Open middle drawer · wine bottle on cabinet · turn on stove | **100.0% (3/3)** | 105.0 |
-| **`libero_object`** | Alphabet soup · ketchup · milk into basket | **66.7% (2/3)** | 174.3 |
+| **`libero_spatial`** | 10 spatial-relation bowl pick-and-place tasks | **70.0% (7/10)** | 151.7 |
+| **`libero_object`** | 10 diverse grocery-to-basket tasks | **100.0% (10/10)** | 134.8 |
+| **`libero_goal`** | 10 articulated / goal-conditioned skills (drawer, bottle, stove) | **90.0% (9/10)** | 130.0 |
+| **`libero_10` (Long)** | 10 dual-stage long-horizon tasks (microwave, dual-object, stove+pot) | **70.0% (7/10)** | 309.2 |
+| **Overall (40/40 Tasks)** | **All 4 standard LIBERO suites** | **82.5% (33/40)** | — |
 
 <p align="center">
-  <img src="assets/libero_multisuites_showcase.gif" alt="Cross-Suite LIBERO-Goal Open Drawer vs LIBERO-Object Ketchup Pick-and-Place" width="540" />
+  <img src="assets/libero_multisuites_showcase.gif" alt="Cross-Suite LIBERO-Goal Open Drawer vs LIBERO-Object Ketchup Pick-and-Place" width="490" />
+  <img src="assets/libero_long_showcase.gif" alt="LIBERO-10 Long-Horizon Dual-Stage Manipulation Showcase" width="245" />
 </p>
-<p align="center"><em>Left: <code>libero_goal</code> articulated drawer opening succeeds in 150 steps · Right: <code>libero_object</code> ketchup-to-basket succeeds in 137 steps via the same decoupled SmolVLA server.</em></p>
+<p align="center"><em>Left: <code>libero_goal</code> articulated drawer opening (150 steps) &amp; <code>libero_object</code> ketchup-to-basket (137 steps) · Right: <code>libero_10</code> dual-stage cream cheese + butter into basket (284 steps).</em></p>
 
-### Phase 2 · Real 6-Condition 4D OOD Stress-Test Matrix (`lerobot/smolvla_libero`, 18 Real 3D Episodes)
+### 3. Real 6-Condition 4D OOD Stress-Test Matrix (`LIBERO-Spatial`, 18 Real 3D Episodes)
 
 | Stress Condition | Success Rate | Drop vs Clean | Avg Steps | Primary Failure Mode |
 | :--- | ---: | ---: | ---: | :--- |
@@ -193,8 +198,9 @@ uv run vla-guard portfolio
 bash scripts/setup_gpu_linux.sh
 bash scripts/run_phase1_libero.sh          # Clean 3D baseline
 bash scripts/run_phase2_ood_libero.sh      # Resumable 6-condition 4D OOD stress matrix
-bash scripts/run_phase3_recovery_libero.sh # Live VLM closed-loop recovery ablation
+bash scripts/run_phase3_recovery_libero.sh # Live VLM closed-loop recovery ablation (10/10 tasks)
 bash scripts/run_phase4_multisuites.sh     # Cross-suite LIBERO-Goal + Object showcase
+bash scripts/run_phase5_full40_libero.sh   # Full 40/40 standard LIBERO benchmark (all 4 suites)
 ```
 
 To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.example` to `.env` and configure `VLA_GUARD_VLM_*`.
@@ -221,7 +227,7 @@ To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.exam
 - [x] **Phase 2**: Resumable 6-condition 4D OOD stress-test matrix (`vla-guard stress --resume`), 10-step chunk batching, passive Failure Taxonomy classifier, real `LIBERO-Spatial + SmolVLA` degradation benchmark (`100% -> 0%`), and side-by-side 3D failure GIF (`v0.2-ood-benchmark`).
 - [x] **Phase 3**: Live `qwen3.8-omni-flash` SSE streaming VLM reasoner, exact SO(3) 6-DoF home-pose re-anchoring (`0.4°` accuracy), per-attempt Watchdog timeout clock, real 3D 4-mode recovery ablation (`0% -> 33.3%`), 2×2 keyframe diagnosis card, and side-by-side recovery GIF (`v0.3-vla-guard`).
 - [x] **Phase 4**: Pure-Python artifact loader (`loader.py`), 4-tab Streamlit + Plotly interactive telemetry/GIF/VLM inspector (`vla-guard dashboard`), cross-suite real 3D LIBERO evaluation (`libero_spatial` 100%, `libero_goal` 100%, `libero_object` 66.7%) + cross-skill GIF, and unified multi-phase GitHub Pages portal (`vla-guard portfolio`, `v0.4-dashboard-multisuites`).
-- [ ] **Phase 5**: Final README polish, `v1.0.0` portfolio release, and tailored Embodied AI resume & interview deep-dive deliverables.
+- [x] **Phase 5**: Full **40/40 standard LIBERO benchmark** (`33/40 = 82.5%` across all 4 suites including `libero_10` long-horizon), expanded **10/10-task (40-episode)** live `qwen3.8-omni-flash` recovery ablation (`0.0% -> 30.0%`, `1.10 VLM calls/ep`), unified GitHub Pages showcase (`docs/index.html`), and **`v1.0.0`** portfolio release.
 
 ---
 

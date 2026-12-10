@@ -38,6 +38,7 @@ _MODE_COLORS = {
     "libero_spatial": "#38bdf8",
     "libero_object": "#34d399",
     "libero_goal": "#a78bfa",
+    "libero_10": "#f59e0b",
 }
 
 _FAIL_COLORS = {

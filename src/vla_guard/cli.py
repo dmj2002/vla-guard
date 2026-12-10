@@ -481,9 +481,9 @@ def portfolio(
         help="Phase 2 4D OOD stress-test matrix output directory.",
     ),
     multisuites_dir: Path = typer.Option(
-        Path("outputs/libero_multisuites_showcase"),
+        Path("outputs/libero_full40_benchmark"),
         "--multisuites-dir",
-        help="Phase 4 cross-suite LIBERO showcase output directory.",
+        help="Full 40-task or cross-suite LIBERO benchmark output directory.",
     ),
     vlm_diagnosis_json: Path | None = typer.Option(
         Path("outputs/libero_phase3_recovery/vlm_keyframes/call_004_step_112_diagnosis.json"),
@@ -505,7 +505,10 @@ def portfolio(
         raise typer.Exit(code=1)
 
     stress_metrics = load_experiment_run(stress_dir).metrics if stress_dir.is_dir() else None
-    ms_metrics = load_experiment_run(multisuites_dir).metrics if multisuites_dir.is_dir() else None
+    resolved_ms_dir = (
+        multisuites_dir if multisuites_dir.is_dir() else Path("outputs/libero_multisuites_showcase")
+    )
+    ms_metrics = load_experiment_run(resolved_ms_dir).metrics if resolved_ms_dir.is_dir() else None
 
     vlm_sample: VLMDiagnosis | None = None
     if vlm_diagnosis_json is not None and vlm_diagnosis_json.is_file():
@@ -516,12 +519,14 @@ def portfolio(
         vlm_sample = rec_run.vlm_artifacts[-1].diagnosis
 
     has_ms_gif = Path("assets/libero_multisuites_showcase.gif").is_file()
+    has_long_gif = Path("assets/libero_long_showcase.gif").is_file()
     html = render_portfolio_html(
         recovery_metrics=rec_run.metrics,
         stress_metrics=stress_metrics or None,
         multisuites_metrics=ms_metrics or None,
         vlm_sample=vlm_sample,
         has_multisuites_gif=has_ms_gif,
+        has_long_gif=has_long_gif,
     )
     html_out.parent.mkdir(parents=True, exist_ok=True)
     html_out.write_text(html, encoding="utf-8")

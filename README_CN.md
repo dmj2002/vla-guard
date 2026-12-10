@@ -11,20 +11,22 @@
 
 ---
 
-## 真实 3D 仿真实测展示（`SmolVLA` + `LIBERO-Spatial`）
+## 真实 3D 仿真实测展示（`SmolVLA` + 全量 40 任务 `LIBERO`）
 
-通过本项目解耦式 Client-Server 策略服务（服务端 10 步 Action Chunk 批量返回），已在单卡笔记本 **NVIDIA RTX 2050（4 GB 显存）+ WSL2 Ubuntu 22.04** 上实测跑通完整 4D OOD 压测矩阵（`MUJOCO_GL=osmesa` + `bfloat16`，**峰值显存仅 925 MiB**）：
+通过本项目解耦式 Client-Server 策略服务（服务端 10 步 Action Chunk 批量返回），已在单卡笔记本 **NVIDIA RTX 2050（4 GB 显存）+ WSL2 Ubuntu 22.04** 上累计完成 **100+ 回合真实 3D 评测**（`MUJOCO_GL=osmesa` + `bfloat16`，**峰值显存仅 925 MiB**）：
 
-### Phase 3 · 真实 3D 闭环自恢复消融（`SmolVLA` + 实时 `qwen3.8-omni-flash`）
+### 1. 真实 3D 闭环自恢复消融（`LIBERO-Spatial` 完整 10/10 任务 × 4 模式 = 40 回合）
 
-在 `LIBERO-Spatial` 上模拟**瞬态镜头遮挡 + 通信冲击（第 0–55 步）+ 干扰从句指令**的 4 组对照实验（3 任务 × 4 模式 = 12 个真实 3D 回合）：
+在 `LIBERO-Spatial` **全部 10 个任务** 上模拟瞬态镜头遮挡 + 控制通信冲击（第 0–55 步）+ 干扰从句指令改写，接入实时流式 **`qwen3.8-omni-flash`**：
 
-| 消融实验组 | 成功率 | 失败后恢复率 | 平均步数 | VLM 调用/回合 |
-| :--- | ---: | ---: | ---: | ---: |
-| **Exp 1 · `clean_baseline`**（无扰动基线） | **100.0% (3/3)** | — | 85.0 | 0.00 |
-| **Exp 2 · `ood_no_guard`**（无监控恢复） | **0.0% (0/3)** | 0.0% | 253.3 | 0.00 |
-| **Exp 3 · `naive_retry`**（仅 Watchdog 盲目 $SO(3)$ 复位，无 VLM） | **0.0% (0/3)** | 0.0% | 260.0 | 0.00 |
-| **Exp 4 · `full_vla_guard`**（Watchdog + `qwen3.8-omni-flash` + $SO(3)$ 6-DoF 复位） | **33.3% (1/3)** | **33.3%** | 242.0 | **1.33** |
+| 消融实验组 | 回合数 | 成功率 | 失败后恢复率 (RSR) | 平均步数 | VLM 调用/回合 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Exp 1 · `clean_baseline`**（无扰动基线） | 10 | **80.0% (8/10)** | — | 128.7 | 0.00 |
+| **Exp 2 · `ood_no_guard`**（无监控恢复） | 10 | **0.0% (0/10)** | 0.0% | 258.0 | 0.00 |
+| **Exp 3 · `naive_retry`**（仅 Watchdog 盲目 $SO(3)$ 复位，无 VLM） | 10 | **0.0% (0/10)** | 0.0% | 260.0 | 0.00 |
+| **Exp 4 · `full_vla_guard`**（Watchdog + `qwen3.8-omni-flash` + $SO(3)$ 6-DoF 复位） | 10 | **30.0% (3/10)** | **30.0% (3/10)** | 247.6 | **1.10** |
+
+> **核心结论**：在全部 10 个任务上，不带 VLM 归因与指令清洗的盲目复位（`naive_retry`）恢复率为 **0/10（0.0%）**；而 **Full VLA-Guard** 仅以平均 **1.10 次/回合** 的事件触发 VLM 调用即稳定救回 **3/10（+30.0 pp，占干净可解任务的 37.5%：任务 3 第 206 步、任务 1 第 232 步、任务 8 第 218 步恢复成功）**，且全部 8 个正常成功基线回合保持 **0.0% Watchdog 误报率**。
 
 <p align="center">
   <img src="assets/libero_vla_guard_recovery.gif" alt="OOD 无保护失败 vs VLA-Guard 实时闭环自恢复 真实 3D 对比" width="540" />
@@ -51,22 +53,25 @@
 ```
 </details>
 
-### Phase 4 · 跨 LIBERO Suite 多技能真实 3D 泛化（同一解耦服务、零重训）
+### 2. 全量 40/40 标准 LIBERO 基准评测（全部 4 大 Suite，同一解耦服务零重训）
 
-复用同一套 `lerobot/smolvla_libero` 解耦策略服务（`925 MiB` 显存、`bfloat16`），在空间关系、铰接/目标操作与多样物体抓取三大 Suite 上实测：
+复用同一套 `lerobot/smolvla_libero` 解耦策略服务（`925 MiB` 显存、`bfloat16`），在单卡 RTX 2050 上用时 **31.0 分钟** 跑完与 SmolVLA / OpenVLA / π0 论文同口径的 **全部 40 个标准 LIBERO 任务**：
 
-| LIBERO 任务集 | 代表技能 | 成功率 | 平均步数 |
+| LIBERO 任务集 | 任务覆盖范围 | 成功率 | 平均步数 |
 | :--- | :--- | ---: | ---: |
-| **`libero_spatial`** | 空间关系识别与黑碗抓放 | **100.0% (3/3)** | 109.0 |
-| **`libero_goal`** | 拉开中层抽屉 · 红酒瓶放柜顶 · 打开炉灶开关 | **100.0% (3/3)** | 105.0 |
-| **`libero_object`** | 字母汤罐头 · 番茄酱 · 牛奶盒抓取入篮 | **66.7% (2/3)** | 174.3 |
+| **`libero_spatial`** | 10 项空间位置关系黑碗抓放 | **70.0% (7/10)** | 151.7 |
+| **`libero_object`** | 10 项不同日用品抓取入篮 | **100.0% (10/10)** | 134.8 |
+| **`libero_goal`** | 10 项多技能目标操作（抽屉、酒瓶、炉灶等） | **90.0% (9/10)** | 130.0 |
+| **`libero_10`（长程）** | 10 项双阶段长程组合任务（微波炉开关门、双物体搬运等） | **70.0% (7/10)** | 309.2 |
+| **全量总计（40/40）** | **全部 4 大标准 LIBERO Suite** | **82.5% (33/40)** | — |
 
 <p align="center">
-  <img src="assets/libero_multisuites_showcase.gif" alt="跨 Suite 真实 3D 对比：拉开抽屉 vs 番茄酱入篮" width="540" />
+  <img src="assets/libero_multisuites_showcase.gif" alt="跨 Suite 真实 3D 对比：拉开抽屉 vs 番茄酱入篮" width="490" />
+  <img src="assets/libero_long_showcase.gif" alt="LIBERO-10 长程双阶段任务实录" width="245" />
 </p>
-<p align="center"><em>左：<code>libero_goal</code> 铰接拉开中层抽屉（150 步成功） · 右：<code>libero_object</code> 抓取番茄酱放入篮中（137 步成功），均由同一解耦 SmolVLA 服务驱动。</em></p>
+<p align="center"><em>左：<code>libero_goal</code> 铰接拉开抽屉（150 步）与 <code>libero_object</code> 番茄酱入篮（137 步） · 右：<code>libero_10</code> 长程双阶段（奶酪盒 + 黄油依次入篮，284 步成功）。</em></p>
 
-### Phase 2 · 真实 6 工况 4D OOD 压测基准（`lerobot/smolvla_libero`，18 个真实 3D 回合）
+### 3. 真实 6 工况 4D OOD 压测基准（`LIBERO-Spatial`，18 个真实 3D 回合）
 
 | 压测工况 | 成功率 | 相比 Clean 衰减 | 平均步数 | 主要失败模式 |
 | :--- | ---: | ---: | ---: | :--- |
@@ -152,8 +157,9 @@ uv run vla-guard portfolio
 bash scripts/setup_gpu_linux.sh
 bash scripts/run_phase1_libero.sh          # 跑干净 3D 基线
 bash scripts/run_phase2_ood_libero.sh      # 跑 6 工况 4D OOD 压测矩阵（支持断点续跑）
-bash scripts/run_phase3_recovery_libero.sh # 跑实时 VLM 闭环自恢复 4 组消融
+bash scripts/run_phase3_recovery_libero.sh # 跑实时 VLM 闭环自恢复 4 组消融（10/10 任务）
 bash scripts/run_phase4_multisuites.sh     # 跑跨 Suite（libero_goal + libero_object）多技能实测
+bash scripts/run_phase5_full40_libero.sh   # 跑全量 40/40 标准 LIBERO 任务（4 大 Suite 全覆盖）
 ```
 
 如需接入真实 VLM API（Qwen-VL / Gemini / OpenAI / 本地 vLLM），复制 `.env.example` 为 `.env` 并填写 `VLA_GUARD_VLM_*` 环境变量即可。
@@ -178,7 +184,7 @@ bash scripts/run_phase4_multisuites.sh     # 跑跨 Suite（libero_goal + libero
 - [x] **Phase 2**：断点续跑 6 工况 4D OOD 压测矩阵（`vla-guard stress --resume`）、10 步 Chunk 批量服务端返回、被动式 Failure Taxonomy 分析器、真实 `LIBERO-Spatial + SmolVLA` 衰减基准（`100% -> 0%`）及双屏 3D 失败对比动图（`v0.2-ood-benchmark`）。
 - [x] **Phase 3**：接入实时 `qwen3.8-omni-flash` 流式 VLM 诊断器、严格 $SO(3)$ 6-DoF 重锚定（`0.4°` 收敛）、相对超时时钟、真实 3D 4 组自恢复消融（`0% -> 33.3%`）、2×2 诊断卡片与双屏恢复对比动图（`v0.3-vla-guard`）。
 - [x] **Phase 4**：纯 Python 遥测加载层（`loader.py`）、4 页签 Streamlit + Plotly 交互回放与 VLM 诊断看板（`vla-guard dashboard`）、跨 Suite 真实 3D 评测（`libero_spatial` 100% / `libero_goal` 100% / `libero_object` 66.7%）与跨技能动图、融合多阶段结果的统一版 GitHub Pages 展示门户（`vla-guard portfolio`，`v0.4-dashboard-multisuites`）。
-- [ ] **Phase 5**：最终文档润色、发布 `v1.0.0` 完整求职作品集，并输出具身智能简历 STAR 描述与面试高频深挖题库。
+- [x] **Phase 5**：跑完 **全量 40/40 标准 LIBERO 基准**（4 大 Suite 总成功率 `33/40 = 82.5%`，含 `libero_10` 长程双阶段）、将实时 `qwen3.8-omni-flash` 闭环自恢复消融扩充至完整 **10/10 任务（40 回合，`0.0% -> 30.0%`，`1.10 VLM 调用/回合`）**、更新统一版 GitHub Pages 展示门户，正式发布 **`v1.0.0`** 完整求职作品集。
 
 ---
 

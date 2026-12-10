@@ -242,6 +242,11 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         self.stream = self._is_omni if stream is None else stream
         self.save_artifacts_dir = save_artifacts_dir
         self._call_counter = 0
+        if save_artifacts_dir is not None and save_artifacts_dir.is_dir():
+            for existing in save_artifacts_dir.glob("call_*_diagnosis.json"):
+                parts = existing.name.split("_")
+                if len(parts) >= 2 and parts[1].isdigit():
+                    self._call_counter = max(self._call_counter, int(parts[1]))
 
     def diagnose(
         self,

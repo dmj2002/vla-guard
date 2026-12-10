@@ -52,6 +52,19 @@ def test_dotenv_and_aliyuncs_url_normalization(tmp_path: Path) -> None:
     assert reasoner.stream is True
 
 
+def test_vlm_reasoner_resumes_call_counter(tmp_path: Path) -> None:
+    art_dir = tmp_path / "vlm_keyframes"
+    art_dir.mkdir()
+    (art_dir / "call_001_step_100_diagnosis.json").write_text("{}", encoding="utf-8")
+    (art_dir / "call_004_step_112_diagnosis.json").write_text("{}", encoding="utf-8")
+    reasoner = OpenAICompatibleVLMReasoner(
+        api_key="dummy",
+        save_artifacts_dir=art_dir,
+        env_path=tmp_path / "missing.env",
+    )
+    assert reasoner._call_counter == 4
+
+
 def test_fsm_two_stage_lift_and_home_pose_reanchoring() -> None:
     fsm = RecoveryFSM(
         RecoveryConfig(

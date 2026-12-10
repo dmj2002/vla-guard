@@ -6,7 +6,7 @@ export MUJOCO_GL="${MUJOCO_GL:-osmesa}"
 HOST="${VLA_GUARD_HOST:-127.0.0.1}"
 PORT="${VLA_GUARD_PORT:-8000}"
 MODEL_ID="${VLA_GUARD_MODEL_ID:-lerobot/smolvla_libero}"
-EPISODES="${VLA_GUARD_EPISODES:-3}"
+EPISODES="${VLA_GUARD_EPISODES:-10}"
 REASONER="${VLA_GUARD_REASONER:-openai_compatible}"
 
 VLA_BIN=".venv/bin/vla-guard"

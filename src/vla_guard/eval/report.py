@@ -21,6 +21,7 @@ _MODE_LABELS = {
     "libero_spatial": "LIBERO-Spatial · Relational Pick & Place",
     "libero_object": "LIBERO-Object · Diverse Grocery Manipulation",
     "libero_goal": "LIBERO-Goal · Articulated & Multi-Skill Control",
+    "libero_10": "LIBERO-10 · Long-Horizon Dual-Stage Tasks",
 }
 
 _MODE_COLORS = {
@@ -37,6 +38,7 @@ _MODE_COLORS = {
     "libero_spatial": "#38bdf8",
     "libero_object": "#34d399",
     "libero_goal": "#a78bfa",
+    "libero_10": "#f59e0b",
 }
 
 
@@ -309,6 +311,7 @@ def render_portfolio_html(
     repo_url: str = "https://github.com/dmj2002/vla-guard",
     title: str = "VLA-Guard · Embodied AI OOD Stress-Test & VLM Recovery",
     has_multisuites_gif: bool = True,
+    has_long_gif: bool = False,
 ) -> str:
     """Render the unified multi-phase GitHub Pages showcase portal."""
     rec_bars, rec_table, _ = _render_bars_and_table(recovery_metrics)
@@ -361,16 +364,27 @@ def render_portfolio_html(
     multisuites_section_html = ""
     if multisuites_metrics:
         ms_bars, ms_table, _ = _render_bars_and_table(multisuites_metrics)
+        total_ms_eps = sum(m.num_episodes for m in multisuites_metrics)
+        total_ms_ok = round(sum(m.success_rate * m.num_episodes for m in multisuites_metrics))
+        overall_ms_sr = (total_ms_ok / total_ms_eps * 100.0) if total_ms_eps else 0.0
+        n_suites = len(multisuites_metrics)
+        ms_title = (
+            f"Full {total_ms_eps}-Task Cross-Suite LIBERO Benchmark "
+            f"({n_suites} Suites · Overall {overall_ms_sr:.1f}%)"
+            if total_ms_eps >= 20
+            else "Phase 4 · Cross-Suite Multi-Skill Generalization"
+        )
         multisuites_section_html = f"""
         <section class="card" id="multisuites">
           <div class="sec-head">
-            <h2>Phase 4 · Cross-Suite Multi-Skill Generalization</h2>
+            <h2>{escape(ms_title)}</h2>
             <span class="chip">Single Decoupled Server · Zero Retraining</span>
           </div>
           <p class="sec-desc">
             Evaluating one live <code>lerobot/smolvla_libero</code> policy server (925 MiB VRAM,
-            <code>bfloat16</code>) across three distinct LIBERO manipulation suites spanning
-            spatial relations, diverse grocery objects, and articulated/goal-conditioned skills.
+            <code>bfloat16</code>) across {n_suites} distinct LIBERO manipulation suites
+            (<strong>{total_ms_ok}/{total_ms_eps} = {overall_ms_sr:.1f}%</strong> overall)
+            spanning spatial reasoning, grocery objects, articulated goals, and long-horizon tasks.
           </p>
           {ms_bars}
           {_table_wrapper(ms_table)}
@@ -444,6 +458,33 @@ def render_portfolio_html(
         </div>
         """
 
+    long_gif_card = ""
+    if has_long_gif:
+        long_gif_card = f"""
+        <div class="gif-card">
+          <div class="gif-title">Full 40-Task Suite · LIBERO-10 Long-Horizon Dual-Stage</div>
+          <img
+            src="{escape(assets_base_url)}/libero_long_showcase.gif"
+            alt="LIBERO-10 Long-Horizon Dual-Stage Manipulation Showcase"
+            class="media-img"
+          />
+          <p class="img-cap">
+            Sequential two-object manipulation (cream cheese + butter into basket, 284 steps)
+            from the full 40/40 LIBERO benchmark (33/40 = 82.5% overall on RTX 2050).
+          </p>
+        </div>
+        """
+
+    recovery_ep_total = sum(m.num_episodes for m in recovery_metrics)
+    rec_gain_sub = (
+        f"{ood.success_rate * 100:.1f}% → {ours.success_rate * 100:.1f}% live VLM ({vlm_calls_str})"
+        if (ood is not None and ours is not None)
+        else f"Live VLM closed-loop ({vlm_calls_str})"
+    )
+    naive = next((m for m in recovery_metrics if m.mode == "naive_retry"), None)
+    naive_sr_str = f"{naive.success_rate * 100:.1f}%" if naive is not None else "0.0%"
+    ours_sr_str = f"{ours.success_rate * 100:.1f}%" if ours is not None else "N/A"
+    ours_vlm_str = f"{ours.avg_vlm_calls:.2f}" if ours is not None else "N/A"
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -604,7 +645,7 @@ def render_portfolio_html(
       <div class="card">
         <div class="kpi-label">Real 3D Recovery Gain</div>
         <div class="kpi-val" style="color:#34d399;">{gain_str}</div>
-        <div class="kpi-sub">0.0% → 33.3% live VLM closed-loop ({vlm_calls_str})</div>
+        <div class="kpi-sub">{escape(rec_gain_sub)}</div>
       </div>
       <div class="card">
         <div class="kpi-label">4D OOD Degradation Span</div>
@@ -655,19 +696,20 @@ def render_portfolio_html(
           </p>
         </div>
         {multisuites_gif_card}
+        {long_gif_card}
       </div>
     </section>
 
     <section class="card" id="phase3">
       <div class="sec-head">
         <h2>Phase 3 · Real 3D Closed-Loop Recovery Ablation (Live Qwen3.8-Omni-Flash)</h2>
-        <span class="chip">4 Modes · 12 Real 3D Episodes · SO(3) 6-DoF Reset</span>
+        <span class="chip">4 Modes · {recovery_ep_total} Real 3D Episodes · SO(3) 6-DoF Reset</span>
       </div>
       <p class="sec-desc">
         Transient camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite.
-        Naive Watchdog retry without VLM prompt refinement stays at <strong>0.0%</strong>, while
-        Full VLA-Guard restores <strong>33.3%</strong> success with only <strong>1.33</strong>
-        event-triggered VLM calls per episode.
+        Naive Watchdog retry without VLM prompt refinement achieves <strong>{naive_sr_str}</strong>,
+        while Full VLA-Guard achieves <strong>{ours_sr_str}</strong> success with only
+        <strong>{ours_vlm_str}</strong> event-triggered VLM calls per episode.
       </p>
       {rec_bars}
       {_table_wrapper(rec_table)}

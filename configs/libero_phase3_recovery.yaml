@@ -6,13 +6,20 @@ camera_resolution: 256
 policy: smolvla
 model_id: lerobot/smolvla_libero
 device: cuda
-episodes_per_condition: 3
+episodes_per_condition: 10
 max_steps: 260
 output_dir: outputs/libero_phase3_recovery
 tasks:
   - "0"
   - "2"
   - "3"
+  - "1"
+  - "4"
+  - "5"
+  - "6"
+  - "7"
+  - "8"
+  - "9"
 
 conditions:
   - name: clean_baseline
