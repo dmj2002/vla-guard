@@ -14,6 +14,8 @@ class BaseSandboxEnv(ABC):
 
     action_dim: int = 4
     gripper_open_cmd: float = 1.0
+    retreat_action_scale: float = 0.04
+    reanchor_p_gain: float = 1.0
 
     @abstractmethod
     def reset(self, task: str, seed: int = 0) -> Observation:

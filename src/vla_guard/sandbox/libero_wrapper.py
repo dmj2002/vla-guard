@@ -50,6 +50,8 @@ class LiberoSandboxEnv(BaseSandboxEnv):
 
     action_dim: int = 7
     gripper_open_cmd: float = -1.0
+    retreat_action_scale: float = 0.65
+    reanchor_p_gain: float = 10.0
 
     def __init__(
         self,

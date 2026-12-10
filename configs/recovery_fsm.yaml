@@ -1,12 +1,12 @@
 watchdog:
-  window_size: 10
-  stagnation_min_displacement: 0.012
+  window_size: 16
+  stagnation_min_displacement: 0.010
   oscillation_path_ratio: 3.5
   oscillation_min_path_length: 0.08
   slip_gripper_threshold: 0.08
   slip_lift_min_dz: 0.015
-  cooldown_steps: 12
-  max_step_timeout_ratio: 0.85
+  cooldown_steps: 32
+  max_step_timeout_ratio: 0.48
 
 vlm_reasoner:
   provider: openai_compatible

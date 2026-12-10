@@ -34,6 +34,7 @@ class PerturbationPipeline:
         self._last_frame_overview: np.ndarray | None = None
         self._physical_applied = False
         self._slip_applied = False
+        self._last_step = 0
         self.events: list[str] = []
 
     def reset(self, seed: int | None = None) -> None:
@@ -43,6 +44,7 @@ class PerturbationPipeline:
         self._last_frame_overview = None
         self._physical_applied = False
         self._slip_applied = False
+        self._last_step = 0
         self.events.clear()
 
     def perturb_prompt(self, instruction: str) -> str:
@@ -67,13 +69,23 @@ class PerturbationPipeline:
         return rewritten
 
     def perturb_observation(self, obs: Observation) -> Observation:
+        self._last_step = obs.step
         if not self.config.enabled:
             return obs
 
         overview = obs.rgb_overview
         wrist = obs.rgb_wrist
 
-        if self.config.control.enabled and overview is not None:
+        ctrl_active = self.config.control.enabled and (
+            self.config.control.active_until_step is None
+            or obs.step <= self.config.control.active_until_step
+        )
+        vis_active = self.config.visual.enabled and (
+            self.config.visual.active_until_step is None
+            or obs.step <= self.config.visual.active_until_step
+        )
+
+        if ctrl_active and overview is not None:
             if (
                 self._last_frame_overview is not None
                 and self._rng.random() < self.config.control.frame_drop_prob
@@ -82,7 +94,7 @@ class PerturbationPipeline:
             else:
                 self._last_frame_overview = overview.copy()
 
-        if self.config.visual.enabled:
+        if vis_active:
             if overview is not None:
                 overview = self._apply_visual_shift(overview)
             if wrist is not None:
@@ -94,13 +106,21 @@ class PerturbationPipeline:
                 "rgb_wrist": wrist,
                 "metadata": {
                     **obs.metadata,
-                    "visual_perturbed": self.config.visual.enabled,
+                    "visual_perturbed": vis_active,
                 },
             }
         )
 
     def perturb_action(self, action: list[float]) -> list[float]:
-        if not (self.config.enabled and self.config.control.enabled):
+        ctrl_active = (
+            self.config.enabled
+            and self.config.control.enabled
+            and (
+                self.config.control.active_until_step is None
+                or self._last_step <= self.config.control.active_until_step
+            )
+        )
+        if not ctrl_active:
             return list(action)
 
         arr = np.array(action, dtype=np.float64)

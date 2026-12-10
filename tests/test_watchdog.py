@@ -64,3 +64,25 @@ def test_watchdog_ignores_normal_descend_grasp_lift() -> None:
     ]
     for step, (pos, grip) in enumerate(trajectory, start=1):
         assert wd.update(_obs(step, pos, gripper=grip)) is None
+
+
+def test_watchdog_detects_mid_lift_pop_open_slip() -> None:
+    """Mid-air sudden gripper pop-open during lift triggers immediate GRIPPER_SLIP."""
+    wd = KinematicWatchdog(WatchdogConfig(window_size=8))
+    assert wd.update(_obs(1, (0.2, 0.1, 0.94), gripper=0.30)) is None
+    assert wd.update(_obs(2, (0.2, 0.1, 1.00), gripper=0.30)) is None
+    alert = wd.update(_obs(3, (0.2, 0.1, 1.03), gripper=0.92))
+    assert alert is not None
+    assert alert.trigger == WatchdogTrigger.GRIPPER_SLIP
+
+
+def test_watchdog_timeout_clock_resets_after_recovery() -> None:
+    """After recovery clear_history(), timeout must count per-attempt elapsed steps."""
+    wd = KinematicWatchdog(
+        WatchdogConfig(window_size=4, cooldown_steps=4, max_step_timeout_ratio=0.5),
+        max_steps=100,
+    )
+    wd.clear_history(current_step=60)
+    # Episode step 70 > 50, yet only 10 steps elapsed since recovery -> must NOT re-trigger timeout
+    for i, step in enumerate(range(65, 72)):
+        assert wd.update(_obs(step, (0.05 * i, 0.0, 0.2), gripper=1.0)) is None

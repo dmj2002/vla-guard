@@ -71,3 +71,16 @@ def test_fsm_aborts_safely_on_unrecoverable_or_retry_exhaustion() -> None:
     assert fsm.state == FSMState.NORMAL
     # Second retry exceeds max_retries_per_episode=1 -> safe abort
     assert fsm.handle_diagnosis(retry_diag, _dummy_obs()) == FSMState.ABORTED_SAFE
+
+
+def test_so3_rotation_error_handles_downward_gripper_without_sign_flip() -> None:
+    import numpy as np
+
+    from vla_guard.guard.recovery_fsm import so3_rotation_error
+
+    home_ori = np.array([np.pi, 0.0, -0.07])
+    same_ori = np.array([-np.pi, 0.0, 0.07])  # Opposite sign near pi
+    assert float(np.linalg.norm(so3_rotation_error(home_ori, home_ori))) < 1e-5
+    # Verify error stays bounded and smooth even near pi singularity
+    err = so3_rotation_error(home_ori, same_ori)
+    assert float(np.linalg.norm(err)) < 0.25

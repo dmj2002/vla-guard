@@ -77,6 +77,8 @@ class EvaluationRunner:
             update={
                 "action_dim": self.env.action_dim,
                 "gripper_open_cmd": self.env.gripper_open_cmd,
+                "retreat_action_scale": self.env.retreat_action_scale,
+                "reanchor_p_gain": self.env.reanchor_p_gain,
             }
         )
         self.max_steps = max_steps
@@ -105,7 +107,13 @@ class EvaluationRunner:
         obs = self.env.reset(task=task, seed=seed)
         resolved_instruction = obs.instruction or task
         initial_prompt = perturber.perturb_prompt(resolved_instruction)
-        fsm.reset(instruction=initial_prompt)
+        raw_state = obs.metadata.get("state")
+        home_ori = (
+            (float(raw_state[3]), float(raw_state[4]), float(raw_state[5]))
+            if isinstance(raw_state, list) and len(raw_state) >= 6
+            else None
+        )
+        fsm.reset(instruction=initial_prompt, home_ee_pos=obs.ee_pos, home_ee_ori=home_ori)
 
         start_frame = obs.rgb_overview
         frame_ring: deque = deque(maxlen=8)
@@ -199,12 +207,14 @@ class EvaluationRunner:
                 )
 
             if fsm.state == FSMState.RECOVERING:
-                recovery_action = fsm.pop_recovery_action()
+                recovery_action = fsm.pop_recovery_action(perturbed_obs)
                 assert recovery_action is not None
                 action = recovery_action
                 if fsm.state == FSMState.NORMAL:
+                    self.policy.flush_chunks()
+                    perturber.flush_latency_buffer()
                     watchdog.clear_history(current_step=obs.step)
-                    banner = "Recovery complete -> resuming VLA"
+                    banner = "Re-anchored -> resuming VLA"
             else:
                 raw_action, lat_ms = self.policy.act(perturbed_obs, fsm.active_instruction)
                 if lat_ms > 0.0:

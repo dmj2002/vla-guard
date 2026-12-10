@@ -82,16 +82,16 @@
 
     <section class="kpis">
       <div class="card">
-        <div class="kpi-label">Clean Baseline Success Rate</div>
-        <div class="kpi-val" style="color:#34d399;">100.0%</div>
+        <div class="kpi-label">OOD Success Rate Gain (vs No-Guard)</div>
+        <div class="kpi-val" style="color:#34d399;">+33.3 pp</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Worst OOD Drop (ood_control)</div>
-        <div class="kpi-val" style="color:#fb7185;">-100.0 pp</div>
+        <div class="kpi-label">Post-Failure Recovery Rate (RSR)</div>
+        <div class="kpi-val" style="color:#fb7185;">33.3%</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Dominant Failure Mode</div>
-        <div class="kpi-val">SLIP_DROP</div>
+        <div class="kpi-label">Event-Triggered VLM Calls</div>
+        <div class="kpi-val">1.33 / ep</div>
       </div>
     </section>
 
@@ -100,7 +100,7 @@
       
             <div class="bar-item">
               <div class="bar-meta">
-                <span>Clean Baseline (No Perturbation)</span>
+                <span>Exp 1 · Clean Baseline</span>
                 <strong>100.0%</strong>
               </div>
               <div class="bar-track">
@@ -110,17 +110,17 @@
             
             <div class="bar-item">
               <div class="bar-meta">
-                <span>OOD · Visual Shift (Dark / Blur / Occlusion)</span>
-                <strong>33.3%</strong>
+                <span>Exp 2 · OOD No-Guard</span>
+                <strong>0.0%</strong>
               </div>
               <div class="bar-track">
-                <div class="bar-fill" style="width:33.3%; background:#a78bfa;"></div>
+                <div class="bar-fill" style="width:0.0%; background:#f87171;"></div>
               </div>
             </div>
             
             <div class="bar-item">
               <div class="bar-meta">
-                <span>OOD · Control Latency &amp; Action Noise</span>
+                <span>Exp 3 · Naive Watchdog Retry</span>
                 <strong>0.0%</strong>
               </div>
               <div class="bar-track">
@@ -130,31 +130,11 @@
             
             <div class="bar-item">
               <div class="bar-meta">
-                <span>OOD · Physical Object Shift &amp; Slip</span>
-                <strong>0.0%</strong>
+                <span>Exp 4 · Full VLA-Guard (Ours)</span>
+                <strong>33.3%</strong>
               </div>
               <div class="bar-track">
-                <div class="bar-fill" style="width:0.0%; background:#fb7185;"></div>
-              </div>
-            </div>
-            
-            <div class="bar-item">
-              <div class="bar-meta">
-                <span>OOD · Noisy / Distractor Prompt</span>
-                <strong>66.7%</strong>
-              </div>
-              <div class="bar-track">
-                <div class="bar-fill" style="width:66.7%; background:#60a5fa;"></div>
-              </div>
-            </div>
-            
-            <div class="bar-item">
-              <div class="bar-meta">
-                <span>OOD · Combined 4D Stress</span>
-                <strong>0.0%</strong>
-              </div>
-              <div class="bar-track">
-                <div class="bar-fill" style="width:0.0%; background:#ef4444;"></div>
+                <div class="bar-fill" style="width:33.3%; background:#34d399;"></div>
               </div>
             </div>
             
@@ -179,7 +159,7 @@
           <tbody>
             
             <tr>
-              <td><strong>Clean Baseline (No Perturbation)</strong></td>
+              <td><strong>Exp 1 · Clean Baseline</strong></td>
               <td>3</td>
               <td>
                 <span class="pill" style="border-color:#38bdf8; color:#38bdf8;">
@@ -188,28 +168,28 @@
               </td>
               <td>0.0%</td>
               <td>0.0%</td>
-              <td>83.3</td>
-              <td>1063.3 ms</td>
+              <td>85.0</td>
+              <td>780.5 ms</td>
               <td>0.00</td>
             </tr>
             
             <tr>
-              <td><strong>OOD · Visual Shift (Dark / Blur / Occlusion)</strong></td>
+              <td><strong>Exp 2 · OOD No-Guard</strong></td>
               <td>3</td>
               <td>
-                <span class="pill" style="border-color:#a78bfa; color:#a78bfa;">
-                  33.3%
+                <span class="pill" style="border-color:#f87171; color:#f87171;">
+                  0.0%
                 </span>
               </td>
               <td>0.0%</td>
               <td>0.0%</td>
-              <td>155.0</td>
-              <td>993.8 ms</td>
+              <td>253.3</td>
+              <td>818.7 ms</td>
               <td>0.00</td>
             </tr>
             
             <tr>
-              <td><strong>OOD · Control Latency &amp; Action Noise</strong></td>
+              <td><strong>Exp 3 · Naive Watchdog Retry</strong></td>
               <td>3</td>
               <td>
                 <span class="pill" style="border-color:#fbbf24; color:#fbbf24;">
@@ -218,54 +198,24 @@
               </td>
               <td>0.0%</td>
               <td>0.0%</td>
-              <td>200.0</td>
-              <td>1089.7 ms</td>
+              <td>260.0</td>
+              <td>759.3 ms</td>
               <td>0.00</td>
             </tr>
             
             <tr>
-              <td><strong>OOD · Physical Object Shift &amp; Slip</strong></td>
+              <td><strong>Exp 4 · Full VLA-Guard (Ours)</strong></td>
               <td>3</td>
               <td>
-                <span class="pill" style="border-color:#fb7185; color:#fb7185;">
-                  0.0%
+                <span class="pill" style="border-color:#34d399; color:#34d399;">
+                  33.3%
                 </span>
               </td>
+              <td>33.3%</td>
               <td>0.0%</td>
-              <td>0.0%</td>
-              <td>200.0</td>
-              <td>954.6 ms</td>
-              <td>0.00</td>
-            </tr>
-            
-            <tr>
-              <td><strong>OOD · Noisy / Distractor Prompt</strong></td>
-              <td>3</td>
-              <td>
-                <span class="pill" style="border-color:#60a5fa; color:#60a5fa;">
-                  66.7%
-                </span>
-              </td>
-              <td>0.0%</td>
-              <td>0.0%</td>
-              <td>129.7</td>
-              <td>917.8 ms</td>
-              <td>0.00</td>
-            </tr>
-            
-            <tr>
-              <td><strong>OOD · Combined 4D Stress</strong></td>
-              <td>3</td>
-              <td>
-                <span class="pill" style="border-color:#ef4444; color:#ef4444;">
-                  0.0%
-                </span>
-              </td>
-              <td>0.0%</td>
-              <td>0.0%</td>
-              <td>200.0</td>
-              <td>1008.7 ms</td>
-              <td>0.00</td>
+              <td>242.0</td>
+              <td>757.4 ms</td>
+              <td>1.33</td>
             </tr>
             
           </tbody>
@@ -275,7 +225,7 @@
 
     <section class="card">
       <h2>Failure Taxonomy Breakdown</h2>
-      <div class="tags"><span class="tag">SLIP_DROP: <strong>6</strong></span><span class="tag">COLLISION_STUCK: <strong>5</strong></span><span class="tag">INCOMPLETE_TIMEOUT: <strong>1</strong></span></div>
+      <div class="tags"><span class="tag">GRASP_MISS: <strong>7</strong></span><span class="tag">INCOMPLETE_TIMEOUT: <strong>2</strong></span><span class="tag">OSCILLATION_LOOP: <strong>1</strong></span></div>
     </section>
 
     <footer>

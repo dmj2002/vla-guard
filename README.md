@@ -15,6 +15,41 @@
 
 Verified end-to-end via our decoupled Client-Server HTTP policy stack (10-step action-chunk batching) on a single laptop **NVIDIA RTX 2050 (4 GB VRAM)** under WSL2 (`MUJOCO_GL=osmesa`, `bfloat16` autocast, **925 MiB peak VRAM**):
 
+### Phase 3 · Real 3D Closed-Loop Recovery Ablation (`SmolVLA` + Live `qwen3.8-omni-flash`)
+
+Under transient early camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite on `LIBERO-Spatial` (3 real 3D tasks × 4 modes = 12 episodes):
+
+| Ablation Mode | Success Rate | Recovery Rate | Avg Steps | VLM Calls / Ep |
+| :--- | ---: | ---: | ---: | ---: |
+| **Exp 1 · `clean_baseline`** (No perturbation) | **100.0% (3/3)** | — | 85.0 | 0.00 |
+| **Exp 2 · `ood_no_guard`** (No monitoring / recovery) | **0.0% (0/3)** | 0.0% | 253.3 | 0.00 |
+| **Exp 3 · `naive_retry`** (Watchdog + blind SO(3) retreat, no VLM) | **0.0% (0/3)** | 0.0% | 260.0 | 0.00 |
+| **Exp 4 · `full_vla_guard`** (Watchdog + `qwen3.8-omni-flash` + SO(3) 6-DoF Re-anchor) | **33.3% (1/3)** | **33.3%** | 242.0 | **1.33** |
+
+<p align="center">
+  <img src="assets/libero_vla_guard_recovery.gif" alt="Real 3D OOD No-Guard Fail vs Full VLA-Guard Recovery" width="540" />
+</p>
+<p align="center"><em>Left: OOD No-Guard remains permanently trapped after transient blackout + control burst (0%) · Right: VLA-Guard triggers Qwen3.8-Omni-Flash diagnosis + SO(3) 6-DoF home-pose re-anchoring and completes the task at step 206.</em></p>
+
+<details>
+<summary><strong>Inspect Real Live Qwen3.8-Omni-Flash 2x2 Keyframe Grid &amp; JSON Diagnosis (Click to expand)</strong></summary>
+
+<p align="center">
+  <img src="assets/vlm_diagnosis_grid.jpg" alt="2x2 Keyframe Grid Sent to Qwen3.8-Omni-Flash" width="380" />
+</p>
+
+```json
+{
+  "failure_detected": true,
+  "failure_type": "WRONG_OBJECT",
+  "root_cause": "The robot is attempting to grasp the silver bowl on the table instead of the target black bowl located on top of the cookie box.",
+  "recovery_primitive": "RE_PROMPT",
+  "refined_prompt": "pick up the black bowl on the cookie box and place it on the plate",
+  "confidence": 0.95
+}
+```
+</details>
+
 ### Phase 2 · Real 6-Condition 4D OOD Stress-Test Matrix (`lerobot/smolvla_libero`, 18 Real 3D Episodes)
 
 | Stress Condition | Success Rate | Drop vs Clean | Avg Steps | Primary Failure Mode |
@@ -128,8 +163,9 @@ uv run vla-guard eval \
 
 ```bash
 bash scripts/setup_gpu_linux.sh
-bash scripts/run_phase1_libero.sh       # Clean 3D baseline
-bash scripts/run_phase2_ood_libero.sh   # Resumable 6-condition 4D OOD stress matrix
+bash scripts/run_phase1_libero.sh          # Clean 3D baseline
+bash scripts/run_phase2_ood_libero.sh      # Resumable 6-condition 4D OOD stress matrix
+bash scripts/run_phase3_recovery_libero.sh # Live VLM closed-loop recovery ablation
 ```
 
 To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.example` to `.env` and configure `VLA_GUARD_VLM_*`.
@@ -144,6 +180,8 @@ To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.exam
 | **Action-Chunk Queue Flushing on Recovery** | Chunking policies (SmolVLA / ACT) buffer K future actions conditioned on pre-failure states; flushing both policy chunks and control delay buffers prevents stale actions from re-colliding after retreat. |
 | **Zero Privileged State in Guard Core** | `KinematicWatchdog`, `VLMReasoner`, and `RecoveryFSM` consume only RGB + EE pose + gripper width, allowing direct migration from LIBERO simulation to ROS2 real-robot hardware. |
 | **Client-Server Policy Decoupling** | Separates PyTorch VLA inference from MuJoCo/EGL rendering to avoid low-VRAM OOMs and allow hot-swapping SmolVLA, ACT, and Diffusion Policy behind one protocol. |
+| **Exact SO(3) Lie-Algebra Re-anchoring** | Naive axis-angle subtraction (`home_ori - curr_ori`) diverges on Yaw when a Franka gripper points downward (`rx ≈ π`, twisting the wrist 55°); using exact world-frame `log(R_home @ R_curr^T)` converges 6-DoF home re-anchoring to **0.4° / 2.6 cm** in 20 steps. |
+| **Per-Attempt Relative Watchdog Clock** | Resetting both trajectory sliding windows and the per-attempt timeout counter after recovery prevents normal post-recovery retries from being prematurely interrupted. |
 
 ---
 
@@ -152,7 +190,7 @@ To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.exam
 - [x] **Phase 0**: Repository scaffolding, Pydantic contracts, 4D OOD perturbation engine, Fast-Slow Watchdog + VLM + Recovery FSM, unit/e2e tests, GitHub Actions CI, static HTML report (`docs/index.html`).
 - [x] **Phase 1**: Decoupled FastAPI `policy_server` + `RemotePolicyClient`, `SmolVLAPolicyAdapter` (`LeRobot`), `LiberoSandboxEnv` (7-DoF OSC_POSE + MuJoCo shift hooks), HUD GIF recorder, and Linux/AutoDL GPU bootstrap scripts (`v0.1-mvp`).
 - [x] **Phase 2**: Resumable 6-condition 4D OOD stress-test matrix (`vla-guard stress --resume`), 10-step chunk batching, passive Failure Taxonomy classifier, real `LIBERO-Spatial + SmolVLA` degradation benchmark (`100% -> 0%`), and side-by-side 3D failure GIF (`v0.2-ood-benchmark`).
-- [ ] **Phase 3**: Live VLM closed-loop recovery on LIBERO + failure-to-recovery demo GIFs (`v0.3-vla-guard`).
+- [x] **Phase 3**: Live `qwen3.8-omni-flash` SSE streaming VLM reasoner, exact SO(3) 6-DoF home-pose re-anchoring (`0.4°` accuracy), per-attempt Watchdog timeout clock, real 3D 4-mode recovery ablation (`0% -> 33.3%`), 2×2 keyframe diagnosis card, and side-by-side recovery GIF (`v0.3-vla-guard`).
 - [ ] **Phase 4**: Complete 4-mode ablation suite + cross-policy (ACT / Diffusion Policy) comparison + Streamlit replay dashboard.
 - [ ] **Phase 5**: GitHub Pages live benchmark portal + `v1.0.0` portfolio release.
 

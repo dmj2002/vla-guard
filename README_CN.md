@@ -15,6 +15,41 @@
 
 通过本项目解耦式 Client-Server 策略服务（服务端 10 步 Action Chunk 批量返回），已在单卡笔记本 **NVIDIA RTX 2050（4 GB 显存）+ WSL2 Ubuntu 22.04** 上实测跑通完整 4D OOD 压测矩阵（`MUJOCO_GL=osmesa` + `bfloat16`，**峰值显存仅 925 MiB**）：
 
+### Phase 3 · 真实 3D 闭环自恢复消融（`SmolVLA` + 实时 `qwen3.8-omni-flash`）
+
+在 `LIBERO-Spatial` 上模拟**瞬态镜头遮挡 + 通信冲击（第 0–55 步）+ 干扰从句指令**的 4 组对照实验（3 任务 × 4 模式 = 12 个真实 3D 回合）：
+
+| 消融实验组 | 成功率 | 失败后恢复率 | 平均步数 | VLM 调用/回合 |
+| :--- | ---: | ---: | ---: | ---: |
+| **Exp 1 · `clean_baseline`**（无扰动基线） | **100.0% (3/3)** | — | 85.0 | 0.00 |
+| **Exp 2 · `ood_no_guard`**（无监控恢复） | **0.0% (0/3)** | 0.0% | 253.3 | 0.00 |
+| **Exp 3 · `naive_retry`**（仅 Watchdog 盲目 $SO(3)$ 复位，无 VLM） | **0.0% (0/3)** | 0.0% | 260.0 | 0.00 |
+| **Exp 4 · `full_vla_guard`**（Watchdog + `qwen3.8-omni-flash` + $SO(3)$ 6-DoF 复位） | **33.3% (1/3)** | **33.3%** | 242.0 | **1.33** |
+
+<p align="center">
+  <img src="assets/libero_vla_guard_recovery.gif" alt="OOD 无保护失败 vs VLA-Guard 实时闭环自恢复 真实 3D 对比" width="540" />
+</p>
+<p align="center"><em>左：OOD 无保护在瞬态遮挡与冲击后永久陷入失败（0%） · 右：VLA-Guard 触发 Qwen3.8-Omni-Flash 诊断 + SO(3) 6-DoF 复位并于第 206 步成功完成任务。</em></p>
+
+<details>
+<summary><strong>展开查看实时 Qwen3.8-Omni-Flash 的 2×2 关键帧诊断图与原始 JSON 输出</strong></summary>
+
+<p align="center">
+  <img src="assets/vlm_diagnosis_grid.jpg" alt="发送给 Qwen3.8-Omni-Flash 的 2x2 关键帧诊断图" width="380" />
+</p>
+
+```json
+{
+  "failure_detected": true,
+  "failure_type": "WRONG_OBJECT",
+  "root_cause": "The robot is attempting to grasp the silver bowl on the table instead of the target black bowl located on top of the cookie box.",
+  "recovery_primitive": "RE_PROMPT",
+  "refined_prompt": "pick up the black bowl on the cookie box and place it on the plate",
+  "confidence": 0.95
+}
+```
+</details>
+
 ### Phase 2 · 真实 6 工况 4D OOD 压测基准（`lerobot/smolvla_libero`，18 个真实 3D 回合）
 
 | 压测工况 | 成功率 | 相比 Clean 衰减 | 平均步数 | 主要失败模式 |
@@ -87,8 +122,9 @@ uv run vla-guard eval \
 
 ```bash
 bash scripts/setup_gpu_linux.sh
-bash scripts/run_phase1_libero.sh       # 跑干净 3D 基线
-bash scripts/run_phase2_ood_libero.sh   # 跑 6 工况 4D OOD 压测矩阵（支持断点续跑）
+bash scripts/run_phase1_libero.sh          # 跑干净 3D 基线
+bash scripts/run_phase2_ood_libero.sh      # 跑 6 工况 4D OOD 压测矩阵（支持断点续跑）
+bash scripts/run_phase3_recovery_libero.sh # 跑实时 VLM 闭环自恢复 4 组消融
 ```
 
 如需接入真实 VLM API（Qwen-VL / Gemini / OpenAI / 本地 vLLM），复制 `.env.example` 为 `.env` 并填写 `VLA_GUARD_VLM_*` 环境变量即可。
@@ -101,6 +137,8 @@ bash scripts/run_phase2_ood_libero.sh   # 跑 6 工况 4D OOD 压测矩阵（支
 * **恢复时强制清空 Action Chunk 队列**：SmolVLA / ACT 一次预测未来 K 步动作块，若不清空残留队列与延迟缓冲，安全抬升后仍会被旧动作带偏甚至二次碰撞。
 * **零特权信息设计**：`Watchdog`、`VLMReasoner`、`RecoveryFSM` 仅依赖视觉与本体状态，后续可平滑从 LIBERO 仿真迁移至 ROS2 真机。
 * **C/S 策略服务解耦**：分离 PyTorch 推理进程与 MuJoCo 仿真渲染进程，规避单卡低显存 OOM，并支持热插拔 SmolVLA / ACT / Diffusion Policy。
+* **严格 $SO(3)$ 李群姿态重锚定**：针对 Franka 夹爪朝下（`rx ≈ π`）时直接拿轴角相减会导致 Yaw 轴正反馈发散（拧歪 55°）的问题，改为世界系旋转矩阵误差 `log(R_home @ R_curr^T)`，20 步内将 6-DoF 复位精度收敛至 **0.4° / 2.6 cm**。
+* **按次计时的相对 Watchdog 超时时钟**：每次恢复完成后同步重置滑动窗口与相对超时计时器，避免正常重抓中途被全局超时误打断。
 
 ---
 
@@ -109,7 +147,7 @@ bash scripts/run_phase2_ood_libero.sh   # 跑 6 工况 4D OOD 压测矩阵（支
 - [x] **Phase 0**：工程骨架、Pydantic 契约、四维 OOD 扰动引擎、快慢双系统 Watchdog + VLM + Recovery FSM、单测与端到端测试、GitHub Actions CI、GitHub Pages 报告生成器。
 - [x] **Phase 1**：解耦式 FastAPI `policy_server` + `RemotePolicyClient`、`SmolVLAPolicyAdapter`（`LeRobot`）、`LiberoSandboxEnv`（7-DoF 动作空间与 MuJoCo 外力注入钩子）、HUD 对比 GIF 录制器及 Linux/AutoDL 一键部署脚本（`v0.1-mvp`）。
 - [x] **Phase 2**：断点续跑 6 工况 4D OOD 压测矩阵（`vla-guard stress --resume`）、10 步 Chunk 批量服务端返回、被动式 Failure Taxonomy 分析器、真实 `LIBERO-Spatial + SmolVLA` 衰减基准（`100% -> 0%`）及双屏 3D 失败对比动图（`v0.2-ood-benchmark`）。
-- [ ] **Phase 3**：真实 VLM 闭环自恢复联调与“失败→诊断→自恢复”对比 GIF 录制（`v0.3-vla-guard`）。
+- [x] **Phase 3**：接入实时 `qwen3.8-omni-flash` 流式 VLM 诊断器、严格 $SO(3)$ 6-DoF 重锚定（`0.4°` 收敛）、相对超时时钟、真实 3D 4 组自恢复消融（`0% -> 33.3%`）、2×2 诊断卡片与双屏恢复对比动图（`v0.3-vla-guard`）。
 - [ ] **Phase 4**：全量 4 组消融实验 + 跨策略（ACT / Diffusion Policy）对比 + Streamlit 交互回放看板。
 - [ ] **Phase 5**：启用 GitHub Pages 在线展示页 + 发布 `v1.0.0` 完整求职作品集。
 

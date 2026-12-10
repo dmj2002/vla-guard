@@ -53,10 +53,12 @@ def run_stress_matrix(
 
     clean_success_rec: EpisodeGifRecorder | None = None
     featured_fail_rec: EpisodeGifRecorder | None = None
+    featured_recovered_rec: EpisodeGifRecorder | None = None
 
     with jsonl_path.open("a", encoding="utf-8") as log_file:
         for cond in conditions:
             recorded_fail_for_cond = False
+            recorded_recovery_for_cond = False
             for ep_idx in range(episodes_per_condition):
                 key = (cond.name, ep_idx)
                 if key in completed_keys:
@@ -65,7 +67,12 @@ def run_stress_matrix(
                 task = str(tasks[ep_idx % len(tasks)])
                 should_record = record_failure_clips and (
                     (cond.name == "clean" and clean_success_rec is None)
-                    or (cond.name != "clean" and not recorded_fail_for_cond)
+                    or (
+                        cond.guard_mode == "disabled"
+                        and cond.name != "clean"
+                        and not recorded_fail_for_cond
+                    )
+                    or (cond.guard_mode != "disabled" and not recorded_recovery_for_cond)
                 )
                 rec = EpisodeGifRecorder(label=cond.name, frame_size=240) if should_record else None
 
@@ -89,7 +96,29 @@ def run_stress_matrix(
                     if cond.name == "clean" and summary.success and clean_success_rec is None:
                         clean_success_rec = rec
                         rec.save_gif(clips_dir / "clean_success.gif", fps=12, stride=2, colors=128)
-                    elif cond.name != "clean" and not summary.success:
+                    elif cond.guard_mode != "disabled" and (
+                        summary.recovered_after_failure
+                        or (summary.success and featured_recovered_rec is None)
+                    ):
+                        if summary.recovered_after_failure:
+                            recorded_recovery_for_cond = True
+                        rec.save_gif(
+                            clips_dir / f"{cond.name}_recovered_ep{ep_idx}.gif",
+                            fps=12,
+                            stride=2,
+                            colors=128,
+                        )
+                        if (
+                            featured_recovered_rec is None
+                            or summary.recovered_after_failure
+                            or cond.name == "full_vla_guard"
+                        ):
+                            featured_recovered_rec = rec
+                    elif (
+                        cond.guard_mode == "disabled"
+                        and cond.name != "clean"
+                        and not summary.success
+                    ):
                         recorded_fail_for_cond = True
                         rec.save_gif(
                             clips_dir / f"{cond.name}_fail_ep{ep_idx}.gif",
@@ -97,22 +126,33 @@ def run_stress_matrix(
                             stride=2,
                             colors=128,
                         )
-                        if featured_fail_rec is None or cond.name == "ood_physical":
+                        if featured_fail_rec is None or cond.name in (
+                            "ood_no_guard",
+                            "ood_physical",
+                        ):
                             featured_fail_rec = rec
 
-    if (
-        comparison_gif_out is not None
-        and clean_success_rec is not None
-        and featured_fail_rec is not None
-    ):
-        save_side_by_side_gif(
-            clean_success_rec,
-            featured_fail_rec,
-            comparison_gif_out,
-            fps=12,
-            stride=2,
-            colors=128,
-        )
+    if comparison_gif_out is not None and featured_fail_rec is not None:
+        if featured_recovered_rec is not None:
+            # Phase 3 showcase: OOD No-Guard (Fail) vs Full VLA-Guard (Recovered Success)
+            save_side_by_side_gif(
+                featured_fail_rec,
+                featured_recovered_rec,
+                comparison_gif_out,
+                fps=12,
+                stride=2,
+                colors=128,
+            )
+        elif clean_success_rec is not None:
+            # Phase 2 showcase: Clean Baseline (Success) vs OOD Perturbed (Fail)
+            save_side_by_side_gif(
+                clean_success_rec,
+                featured_fail_rec,
+                comparison_gif_out,
+                fps=12,
+                stride=2,
+                colors=128,
+            )
 
     metrics: list[ModeMetrics] = []
     for cond in conditions:

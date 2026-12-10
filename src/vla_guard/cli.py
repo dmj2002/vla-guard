@@ -313,6 +313,11 @@ def stress(
         "--policy-url",
         help="Remote `vla-guard serve` URL (e.g. http://127.0.0.1:8000).",
     ),
+    reasoner: str = typer.Option(
+        "mock_vlm",
+        "--reasoner",
+        help="VLM reasoner backend: mock_vlm | openai_compatible",
+    ),
     episodes: int | None = typer.Option(
         None, "--episodes", "-n", help="Override episodes per OOD condition."
     ),
@@ -377,17 +382,25 @@ def stress(
     else:
         pol = MockVLAPolicy()
 
-    runner = EvaluationRunner(env=env, policy=pol, max_steps=max_steps)
+    vlm = (
+        OpenAICompatibleVLMReasoner(save_artifacts_dir=output_dir / "vlm_keyframes")
+        if reasoner == "openai_compatible"
+        else RuleBasedMockReasoner()
+    )
+    runner = EvaluationRunner(env=env, policy=pol, reasoner=vlm, max_steps=max_steps)
 
     def _log_ep(ep) -> None:  # type: ignore[no-untyped-def]
-        status = (
-            "[green]OK[/green]"
-            if ep.success
-            else f"[red]FAIL ({ep.passive_failure_mode.value})[/red]"
-        )
+        if ep.success and ep.recovered_after_failure:
+            status = "[bold green]RECOVERED[/bold green]"
+        elif ep.success:
+            status = "[green]OK[/green]"
+        elif ep.aborted_safe:
+            status = "[magenta]ABORT_SAFE[/magenta]"
+        else:
+            status = f"[red]FAIL ({ep.passive_failure_mode.value})[/red]"
         console.print(
             f"  [{ep.mode}] ep={ep.episode_id} | {status} | steps={ep.steps} | "
-            f"events={ep.perturbation_events}"
+            f"alerts={ep.watchdog_alerts} | vlm={ep.vlm_calls} | events={ep.perturbation_events}"
         )
 
     try:

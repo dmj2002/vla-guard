@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections import deque
 from typing import Any
 
 import numpy as np
@@ -66,6 +67,7 @@ class SmolVLAPolicyAdapter(BasePolicy):
         self._postprocess: Any = None
         self._image_keys: list[str] = []
         self._state_key: str = "observation.state"
+        self._action_queue: deque[list[float]] = deque()
 
         if self._policy is not None:
             self._discover_feature_keys()
@@ -114,12 +116,21 @@ class SmolVLAPolicyAdapter(BasePolicy):
             self._state_key = state_keys[0]
 
     def reset(self) -> None:
+        self._action_queue.clear()
         if self._policy is not None and hasattr(self._policy, "reset"):
             self._policy.reset()
 
     def flush_chunks(self) -> None:
-        """Flush SmolVLA's internal Flow-Matching action queue on failure recovery."""
+        """Flush both adapter buffer and SmolVLA internal Flow-Matching queue on recovery."""
         self.reset()
+
+    def act(self, obs: Observation, instruction: str) -> tuple[list[float], float]:
+        """Serve buffered actions from the latest chunk before querying GPU again."""
+        if not self._action_queue:
+            chunk = self.predict_chunk(obs, instruction)
+            self._action_queue.extend(chunk.actions)
+            return self._action_queue.popleft(), chunk.latency_ms
+        return self._action_queue.popleft(), 0.0
 
     def build_policy_batch(self, obs: Observation, instruction: str) -> dict[str, Any]:
         """Convert a VLA-Guard Observation into a LeRobot-compatible observation dictionary."""

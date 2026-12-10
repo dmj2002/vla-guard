@@ -1,0 +1,88 @@
+experiment_name: libero_spatial_phase3_recovery_ablation
+seed: 42
+backend: libero
+suite: libero_spatial
+camera_resolution: 256
+policy: smolvla
+model_id: lerobot/smolvla_libero
+device: cuda
+episodes_per_condition: 3
+max_steps: 260
+output_dir: outputs/libero_phase3_recovery
+tasks:
+  - "0"
+  - "2"
+  - "3"
+
+conditions:
+  - name: clean_baseline
+    description: Nominal LIBERO-Spatial benchmark without perturbation.
+    guard_mode: disabled
+    perturbation:
+      enabled: false
+
+  - name: ood_no_guard
+    description: Transient early camera blackout + control burst (steps 0-55) + noisy prompt (no guard).
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.35
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+
+  - name: naive_retry
+    description: Watchdog blind SO(3) home-pose retreat only (no VLM diagnosis or prompt cleanup).
+    guard_mode: naive_retry
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.35
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+
+  - name: full_vla_guard
+    description: Full VLA-Guard (20Hz Watchdog + Qwen3.8-Omni-Flash + SO(3) 6-DoF Home-Pose Re-anchoring).
+    guard_mode: full_vla_guard
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.35
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses

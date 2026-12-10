@@ -29,7 +29,7 @@ def test_passive_failure_analyzer_classifications() -> None:
     assert analyzer.classify(success=True, perturbation_events=[]) == FailureType.NONE
 
     analyzer.reset(max_steps=100)
-    for step in range(1, 14):
+    for step in range(1, 20):
         analyzer.observe(
             Observation(step=step, instruction="t", ee_pos=(0.1, 0.1, 0.05), gripper_width=0.02)
         )

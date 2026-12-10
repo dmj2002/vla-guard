@@ -71,19 +71,21 @@ class ActionChunk(BaseModel):
 
 class VisualPerturbationConfig(BaseModel):
     enabled: bool = False
-    brightness_delta: float = Field(default=0.0, ge=-0.8, le=0.8)
+    brightness_delta: float = Field(default=0.0, ge=-0.95, le=0.8)
     color_jitter_rgb: tuple[float, float, float] = (0.0, 0.0, 0.0)
     gaussian_noise_std: float = Field(default=0.0, ge=0.0, le=64.0)
     gaussian_blur_radius: float = Field(default=0.0, ge=0.0, le=5.0)
     occlusion_prob: float = Field(default=0.0, ge=0.0, le=1.0)
-    occlusion_patch_ratio: float = Field(default=0.15, ge=0.05, le=0.5)
+    occlusion_patch_ratio: float = Field(default=0.15, ge=0.05, le=0.95)
+    active_until_step: int | None = Field(default=None, ge=1)
 
 
 class ControlPerturbationConfig(BaseModel):
     enabled: bool = False
     action_delay_steps: int = Field(default=0, ge=0, le=10)
-    action_noise_std: float = Field(default=0.0, ge=0.0, le=0.2)
-    frame_drop_prob: float = Field(default=0.0, ge=0.0, le=0.5)
+    action_noise_std: float = Field(default=0.0, ge=0.0, le=0.5)
+    frame_drop_prob: float = Field(default=0.0, ge=0.0, le=0.8)
+    active_until_step: int | None = Field(default=None, ge=1)
 
 
 class PhysicalPerturbationConfig(BaseModel):

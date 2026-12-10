@@ -11,15 +11,17 @@ from vla_guard.schemas import Observation, WatchdogAlert, WatchdogTrigger
 
 
 class WatchdogConfig(BaseModel):
-    window_size: int = Field(default=10, ge=4)
-    stagnation_min_displacement: float = Field(default=0.012, gt=0.0)
+    window_size: int = Field(default=16, ge=4)
+    stagnation_min_displacement: float = Field(default=0.010, gt=0.0)
     oscillation_path_ratio: float = Field(default=3.5, gt=1.0)
     oscillation_min_path_length: float = Field(default=0.08, gt=0.0)
     oscillation_min_reversals: int = Field(default=3, ge=2)
     slip_gripper_threshold: float = Field(default=0.08, gt=0.0)
+    slip_open_jump_threshold: float = Field(default=0.35, gt=0.1)
     slip_lift_min_dz: float = Field(default=0.015, gt=0.0)
-    cooldown_steps: int = Field(default=12, ge=1)
-    max_step_timeout_ratio: float = Field(default=0.85, gt=0.1, le=1.0)
+    slip_min_height_above_lowest: float = Field(default=0.05, gt=0.0)
+    cooldown_steps: int = Field(default=32, ge=1)
+    max_step_timeout_ratio: float = Field(default=0.48, gt=0.1, le=1.0)
 
 
 class KinematicWatchdog:
@@ -35,7 +37,9 @@ class KinematicWatchdog:
         self._ee_history: deque[np.ndarray] = deque(maxlen=self.config.window_size)
         self._gripper_history: deque[float] = deque(maxlen=self.config.window_size)
         self._last_alert_step: int = -10_000
+        self._attempt_start_step: int = 0
         self._had_object_grip: bool = False
+        self._min_z_seen: float = float("inf")
 
     def reset(self, max_steps: int | None = None) -> None:
         if max_steps is not None:
@@ -43,20 +47,26 @@ class KinematicWatchdog:
         self._ee_history.clear()
         self._gripper_history.clear()
         self._last_alert_step = -10_000
+        self._attempt_start_step = 0
         self._had_object_grip = False
+        self._min_z_seen = float("inf")
 
     def clear_history(self, current_step: int) -> None:
-        """Reset sliding trajectory buffers after a recovery maneuver to avoid false positives."""
+        """Reset sliding trajectory buffers and per-attempt timeout clock after recovery."""
         self._ee_history.clear()
         self._gripper_history.clear()
         self._had_object_grip = False
+        self._min_z_seen = float("inf")
+        self._attempt_start_step = current_step
         self._last_alert_step = current_step
 
     def update(self, obs: Observation) -> WatchdogAlert | None:
         ee = np.array(obs.ee_pos, dtype=np.float64)
         self._ee_history.append(ee)
         self._gripper_history.append(obs.gripper_width)
+        self._min_z_seen = min(self._min_z_seen, float(ee[2]))
 
+        was_holding = self._had_object_grip
         # Track whether gripper appeared to hold a non-zero object width (0.12 .. 0.85)
         if 0.12 <= obs.gripper_width <= 0.85:
             self._had_object_grip = True
@@ -66,11 +76,14 @@ class KinematicWatchdog:
         if obs.step - self._last_alert_step < self.config.cooldown_steps:
             return None
 
-        # 1. Gripper slip / drop check (fast trigger, only needs 2+ steps)
-        if len(self._ee_history) >= 2 and self._had_object_grip:
+        # 1. Gripper slip / drop check (fast trigger, handles both collapse-to-0 and mid-lift open)
+        if len(self._ee_history) >= 2 and was_holding:
             prev_ee = self._ee_history[-2]
             prev_g = self._gripper_history[-2]
             dz = float(ee[2] - prev_ee[2])
+            height_above_lowest = float(ee[2]) - self._min_z_seen
+
+            # Case A: gripper collapsed onto empty air after grasp
             if (
                 prev_g >= 0.12
                 and obs.gripper_width <= self.config.slip_gripper_threshold
@@ -84,6 +97,24 @@ class KinematicWatchdog:
                     details=(
                         f"Gripper collapsed from {prev_g:.2f} to {obs.gripper_width:.2f} "
                         f"at z={ee[2]:.3f}m (likely slip or missed grasp)."
+                    ),
+                )
+
+            # Case B: unintentional mid-air open while lifted well above grasp height
+            if (
+                prev_g <= 0.70
+                and (obs.gripper_width - prev_g) >= self.config.slip_open_jump_threshold
+                and height_above_lowest >= self.config.slip_min_height_above_lowest
+                and dz >= -0.005
+            ):
+                self._had_object_grip = False
+                return self._emit(
+                    step=obs.step,
+                    trigger=WatchdogTrigger.GRIPPER_SLIP,
+                    score=float(obs.gripper_width - prev_g),
+                    details=(
+                        f"Gripper popped open mid-lift ({prev_g:.2f} -> {obs.gripper_width:.2f}) "
+                        f"at +{height_above_lowest:.3f}m above grasp height."
                     ),
                 )
 
@@ -141,13 +172,18 @@ class KinematicWatchdog:
                 ),
             )
 
-        # 4. Near-timeout check
-        if obs.step >= int(self.max_steps * self.config.max_step_timeout_ratio):
+        # 4. Per-attempt progress timeout check (measured relative to last recovery start)
+        attempt_elapsed = obs.step - self._attempt_start_step
+        attempt_budget = int(self.max_steps * self.config.max_step_timeout_ratio)
+        if attempt_elapsed >= attempt_budget:
             return self._emit(
                 step=obs.step,
                 trigger=WatchdogTrigger.TIMEOUT,
-                score=float(obs.step) / float(max(1, self.max_steps)),
-                details=f"Episode reached step {obs.step}/{self.max_steps} without completion.",
+                score=float(attempt_elapsed) / float(max(1, self.max_steps)),
+                details=(
+                    f"Attempt stalled for {attempt_elapsed} steps "
+                    f"(episode step {obs.step}/{self.max_steps}) without completion."
+                ),
             )
 
         return None
