@@ -11,6 +11,12 @@ _MODE_LABELS = {
     "ood_no_guard": "Exp 2 · OOD No-Guard",
     "naive_retry": "Exp 3 · Naive Watchdog Retry",
     "full_vla_guard": "Exp 4 · Full VLA-Guard (Ours)",
+    "clean": "Clean Baseline (No Perturbation)",
+    "ood_visual": "OOD · Visual Shift (Dark / Blur / Occlusion)",
+    "ood_control": "OOD · Control Latency & Action Noise",
+    "ood_physical": "OOD · Physical Object Shift & Slip",
+    "ood_prompt": "OOD · Noisy / Distractor Prompt",
+    "ood_combined": "OOD · Combined 4D Stress",
 }
 
 _MODE_COLORS = {
@@ -18,6 +24,12 @@ _MODE_COLORS = {
     "ood_no_guard": "#f87171",
     "naive_retry": "#fbbf24",
     "full_vla_guard": "#34d399",
+    "clean": "#38bdf8",
+    "ood_visual": "#a78bfa",
+    "ood_control": "#fbbf24",
+    "ood_physical": "#fb7185",
+    "ood_prompt": "#60a5fa",
+    "ood_combined": "#ef4444",
 }
 
 
@@ -25,7 +37,7 @@ def render_html_report(
     metrics: list[ModeMetrics],
     title: str = "VLA-Guard · Benchmark & Ablation Report",
     subtitle: str = (
-        "Phase 0 Pipeline Verification (Mock 3D Sandbox — LIBERO + SmolVLA GPU runs upcoming)"
+        "Phase 0/1/2 Benchmark Dashboard · SmolVLA + LIBERO-Spatial OOD Stress & Recovery"
     ),
     repo_url: str = "https://github.com/dmj2002/vla-guard",
 ) -> str:
@@ -71,7 +83,7 @@ def render_html_report(
               <td>{rsr_pct:.1f}%</td>
               <td>{abort_pct:.1f}%</td>
               <td>{m.avg_steps:.1f}</td>
-              <td>{m.avg_watchdog_alerts:.2f}</td>
+              <td>{m.mean_policy_latency_ms:.1f} ms</td>
               <td>{m.avg_vlm_calls:.2f}</td>
             </tr>
             """
@@ -79,13 +91,30 @@ def render_html_report(
 
     ood = next((m for m in metrics if m.mode == "ood_no_guard"), None)
     ours = next((m for m in metrics if m.mode == "full_vla_guard"), None)
-    sr_gain = (
-        f"+{(ours.success_rate - ood.success_rate) * 100:.1f} pp"
-        if (ood is not None and ours is not None)
-        else "N/A"
-    )
-    vlm_calls_str = f"{ours.avg_vlm_calls:.2f} / ep" if ours is not None else "N/A"
-    rsr_str = f"{ours.recovery_success_rate * 100:.1f}%" if ours is not None else "N/A"
+    clean_m = next((m for m in metrics if m.mode in ("clean", "clean_baseline")), None)
+
+    if ood is not None and ours is not None:
+        kpi1_label = "OOD Success Rate Gain (vs No-Guard)"
+        kpi1_val = f"+{(ours.success_rate - ood.success_rate) * 100:.1f} pp"
+        kpi2_label = "Post-Failure Recovery Rate (RSR)"
+        kpi2_val = f"{ours.recovery_success_rate * 100:.1f}%"
+        kpi3_label = "Event-Triggered VLM Calls"
+        kpi3_val = f"{ours.avg_vlm_calls:.2f} / ep"
+    else:
+        ood_modes = [m for m in metrics if m.mode not in ("clean", "clean_baseline")]
+        worst = min(ood_modes, key=lambda x: x.success_rate) if ood_modes else None
+        top_fail = (
+            max(taxonomy_totals.items(), key=lambda kv: kv[1])[0] if taxonomy_totals else "NONE"
+        )
+        kpi1_label = "Clean Baseline Success Rate"
+        kpi1_val = f"{clean_m.success_rate * 100:.1f}%" if clean_m is not None else "N/A"
+        kpi2_label = f"Worst OOD Drop ({worst.mode})" if worst is not None else "Worst OOD SR"
+        if clean_m is not None and worst is not None:
+            kpi2_val = f"{(worst.success_rate - clean_m.success_rate) * 100:.1f} pp"
+        else:
+            kpi2_val = "N/A"
+        kpi3_label = "Dominant Failure Mode"
+        kpi3_val = escape(top_fail)
 
     taxonomy_items = (
         "".join(
@@ -118,7 +147,7 @@ def render_html_report(
       color: var(--text);
       line-height: 1.6;
     }}
-    .container {{ max-width: 1020px; margin: 0 auto; padding: 40px 20px 72px; }}
+    .container {{ max-width: 1040px; margin: 0 auto; padding: 40px 20px 72px; }}
     header {{ margin-bottom: 32px; }}
     .badge {{
       display: inline-block; padding: 4px 10px; border-radius: 999px;
@@ -133,7 +162,7 @@ def render_html_report(
     }}
     .btn:hover {{ border-color: var(--accent); }}
     .kpis {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 16px; margin-bottom: 24px;
     }}
     .card {{
@@ -141,7 +170,7 @@ def render_html_report(
       border-radius: 14px; padding: 20px; margin-bottom: 20px;
     }}
     .kpi-label {{ color: var(--muted); font-size: 13px; }}
-    .kpi-val {{ font-size: 28px; font-weight: 700; margin-top: 6px; color: #f9fafb; }}
+    .kpi-val {{ font-size: 26px; font-weight: 700; margin-top: 6px; color: #f9fafb; }}
     h2 {{ margin: 0 0 16px; font-size: 18px; }}
     .bar-item {{ margin-bottom: 14px; }}
     .bar-meta {{
@@ -169,7 +198,7 @@ def render_html_report(
 <body>
   <div class="container">
     <header>
-      <span class="badge">Embodied AI Portfolio · Fast-Slow Recovery System</span>
+      <span class="badge">Embodied AI Portfolio · VLA-Guard Benchmark</span>
       <h1>{escape(title)}</h1>
       <p class="sub">{escape(subtitle)}</p>
       <a class="btn" href="{escape(repo_url)}" target="_blank" rel="noopener">
@@ -179,37 +208,37 @@ def render_html_report(
 
     <section class="kpis">
       <div class="card">
-        <div class="kpi-label">OOD Success Rate Gain (vs No-Guard)</div>
-        <div class="kpi-val" style="color:#34d399;">{sr_gain}</div>
+        <div class="kpi-label">{kpi1_label}</div>
+        <div class="kpi-val" style="color:#34d399;">{kpi1_val}</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Post-Failure Recovery Rate (RSR)</div>
-        <div class="kpi-val">{rsr_str}</div>
+        <div class="kpi-label">{kpi2_label}</div>
+        <div class="kpi-val" style="color:#fb7185;">{kpi2_val}</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Event-Triggered VLM Calls</div>
-        <div class="kpi-val">{vlm_calls_str}</div>
+        <div class="kpi-label">{kpi3_label}</div>
+        <div class="kpi-val">{kpi3_val}</div>
       </div>
     </section>
 
     <section class="card">
-      <h2>Success Rate Comparison Across Ablation Modes</h2>
+      <h2>Success Rate Across Conditions / Modes</h2>
       {"".join(bar_rows)}
     </section>
 
     <section class="card">
-      <h2>Quantitative Ablation Table</h2>
+      <h2>Quantitative Benchmark Table</h2>
       <div style="overflow-x:auto;">
         <table>
           <thead>
             <tr>
-              <th>Experiment Mode</th>
+              <th>Condition / Mode</th>
               <th>Episodes</th>
               <th>Success Rate</th>
               <th>Recovery Rate</th>
               <th>Safe Abort</th>
               <th>Avg Steps</th>
-              <th>Watchdog Alerts</th>
+              <th>Policy Latency</th>
               <th>VLM Calls</th>
             </tr>
           </thead>

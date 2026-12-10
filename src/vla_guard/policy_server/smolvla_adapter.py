@@ -50,6 +50,7 @@ class SmolVLAPolicyAdapter(BasePolicy):
         model_id: str = "lerobot/smolvla_libero",
         device: str = "cuda",
         dtype: str = "bfloat16",
+        chunk_return_steps: int | None = None,
         camera_key_map: dict[str, str] | None = None,
         injected_policy: Any | None = None,
         injected_torch: Any | None = None,
@@ -57,6 +58,7 @@ class SmolVLAPolicyAdapter(BasePolicy):
         self.model_id = model_id
         self.device = device
         self.dtype = dtype
+        self.chunk_return_steps = chunk_return_steps
         self.camera_key_map = camera_key_map or {}
         self._policy = injected_policy
         self._torch = injected_torch
@@ -161,6 +163,14 @@ class SmolVLAPolicyAdapter(BasePolicy):
         )
         return batch
 
+    def _resolve_chunk_steps(self) -> int:
+        if self.chunk_return_steps is not None:
+            return max(1, self.chunk_return_steps)
+        n_steps = getattr(getattr(self._policy, "config", None), "n_action_steps", None)
+        if isinstance(n_steps, int) and n_steps >= 1:
+            return n_steps
+        return 1
+
     def predict_chunk(self, obs: Observation, instruction: str) -> ActionChunk:
         self._ensure_loaded()
         t0 = time.perf_counter()
@@ -168,33 +178,38 @@ class SmolVLAPolicyAdapter(BasePolicy):
         if self._preprocess is not None:
             batch = self._preprocess(batch)
 
+        n_steps = self._resolve_chunk_steps()
         torch = self._torch
-        if torch is not None:
-            use_amp = self.device.startswith("cuda") and self.dtype in ("bfloat16", "float16")
-            amp_dtype = torch.bfloat16 if self.dtype == "bfloat16" else torch.float16
-            with torch.inference_mode():
-                if use_amp:
-                    with torch.amp.autocast("cuda", dtype=amp_dtype):
+        actions: list[list[float]] = []
+
+        for _ in range(n_steps):
+            if torch is not None:
+                use_amp = self.device.startswith("cuda") and self.dtype in ("bfloat16", "float16")
+                amp_dtype = torch.bfloat16 if self.dtype == "bfloat16" else torch.float16
+                with torch.inference_mode():
+                    if use_amp:
+                        with torch.amp.autocast("cuda", dtype=amp_dtype):
+                            raw_action = self._policy.select_action(batch)
+                    else:
                         raw_action = self._policy.select_action(batch)
-                else:
-                    raw_action = self._policy.select_action(batch)
-        else:
-            raw_action = self._policy.select_action(batch)
+            else:
+                raw_action = self._policy.select_action(batch)
 
-        if self._postprocess is not None:
-            raw_action = self._postprocess(raw_action)
+            if self._postprocess is not None:
+                raw_action = self._postprocess(raw_action)
 
-        action_np = (
-            raw_action.detach().cpu().numpy()
-            if hasattr(raw_action, "detach")
-            else np.asarray(raw_action)
-        )
-        if action_np.ndim > 1:
-            action_np = action_np[0]
+            action_np = (
+                raw_action.detach().cpu().numpy()
+                if hasattr(raw_action, "detach")
+                else np.asarray(raw_action)
+            )
+            if action_np.ndim > 1:
+                action_np = action_np[0]
+            actions.append(action_np.astype(float).tolist())
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         return ActionChunk(
-            actions=[action_np.astype(float).tolist()],
+            actions=actions,
             latency_ms=round(latency_ms, 3),
             model_name=self.model_id,
         )

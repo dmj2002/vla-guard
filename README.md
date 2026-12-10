@@ -11,19 +11,27 @@
 
 ---
 
-## Live 3D Rollout Showcase (`SmolVLA` + `LIBERO-Spatial`)
+## Live 3D Benchmark Showcase (`SmolVLA` + `LIBERO-Spatial`)
 
-Verified end-to-end via our decoupled Client-Server HTTP policy stack on a single laptop **NVIDIA RTX 2050 (4 GB VRAM)** under WSL2 (`MUJOCO_GL=osmesa`, `bfloat16` autocast):
+Verified end-to-end via our decoupled Client-Server HTTP policy stack (10-step action-chunk batching) on a single laptop **NVIDIA RTX 2050 (4 GB VRAM)** under WSL2 (`MUJOCO_GL=osmesa`, `bfloat16` autocast, **925 MiB peak VRAM**):
 
-| Metric | Measured Result (`lerobot/smolvla_libero` · `libero_spatial` Tasks 0–2) |
-| :--- | :--- |
-| **Clean Baseline Success Rate** | **100.0% (3 / 3)** (avg **109.0 steps**) |
-| **Peak GPU VRAM** | **925 MiB** (fits comfortably in 4 GB consumer GPUs) |
-| **End-to-End C/S Step Latency** | **~81–86 ms / step** (steady-state HTTP + GPU inference) |
+### Phase 2 · Real 6-Condition 4D OOD Stress-Test Matrix (`lerobot/smolvla_libero`, 18 Real 3D Episodes)
+
+| Stress Condition | Success Rate | Drop vs Clean | Avg Steps | Primary Failure Mode |
+| :--- | ---: | ---: | ---: | :--- |
+| **`clean`** (No perturbation) | **100.0% (3/3)** | — | 83.3 | `NONE` (0% watchdog FPR) |
+| **`ood_prompt`** (Distractor clauses) | **66.7% (2/3)** | -33.3 pp | 129.7 | `INCOMPLETE_TIMEOUT` (1) |
+| **`ood_visual`** (Dark / Blur / Occlusion) | **33.3% (1/3)** | -66.7 pp | 155.0 | `COLLISION_STUCK` (2) |
+| **`ood_control`** (4-step delay + noise) | **0.0% (0/3)** | **-100.0 pp** | 200.0 | `COLLISION_STUCK` (3) |
+| **`ood_physical`** (Target bowl shift + slip) | **0.0% (0/3)** | **-100.0 pp** | 200.0 | `SLIP_DROP` (3) |
+| **`ood_combined`** (All 4D stacked) | **0.0% (0/3)** | **-100.0 pp** | 200.0 | `SLIP_DROP` (3) |
+
+**Observed Real Failure Taxonomy (12 failed episodes):** `SLIP_DROP` **50.0%** (6) · `COLLISION_STUCK` **41.7%** (5) · `INCOMPLETE_TIMEOUT` **8.3%** (1).
 
 <p align="center">
-  <img src="assets/libero_smolvla_baseline.gif" alt="Real 3D LIBERO SmolVLA Rollout" width="280" />
+  <img src="assets/libero_ood_failure.gif" alt="Real 3D LIBERO Clean vs OOD Physical Shift Failure" width="540" />
 </p>
+<p align="center"><em>Left: Clean Baseline succeeds in 78 steps · Right: Mid-approach target bowl shift + slip causes raw SmolVLA to fail (recorded live on RTX 2050).</em></p>
 
 ---
 
@@ -116,11 +124,12 @@ uv run vla-guard eval \
   --episodes 5
 ```
 
-### 3. Linux / AutoDL GPU (`SmolVLA` + `LIBERO`)
+### 3. Linux / WSL2 / AutoDL GPU (`SmolVLA` + `LIBERO`)
 
 ```bash
 bash scripts/setup_gpu_linux.sh
-bash scripts/run_phase1_libero.sh
+bash scripts/run_phase1_libero.sh       # Clean 3D baseline
+bash scripts/run_phase2_ood_libero.sh   # Resumable 6-condition 4D OOD stress matrix
 ```
 
 To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.example` to `.env` and configure `VLA_GUARD_VLM_*`.
@@ -142,7 +151,7 @@ To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.exam
 
 - [x] **Phase 0**: Repository scaffolding, Pydantic contracts, 4D OOD perturbation engine, Fast-Slow Watchdog + VLM + Recovery FSM, unit/e2e tests, GitHub Actions CI, static HTML report (`docs/index.html`).
 - [x] **Phase 1**: Decoupled FastAPI `policy_server` + `RemotePolicyClient`, `SmolVLAPolicyAdapter` (`LeRobot`), `LiberoSandboxEnv` (7-DoF OSC_POSE + MuJoCo shift hooks), HUD GIF recorder, and Linux/AutoDL GPU bootstrap scripts (`v0.1-mvp`).
-- [ ] **Phase 2**: Full LIBERO 4D OOD stress-test benchmark & quantitative Failure Taxonomy (`v0.2-ood-benchmark`).
+- [x] **Phase 2**: Resumable 6-condition 4D OOD stress-test matrix (`vla-guard stress --resume`), 10-step chunk batching, passive Failure Taxonomy classifier, real `LIBERO-Spatial + SmolVLA` degradation benchmark (`100% -> 0%`), and side-by-side 3D failure GIF (`v0.2-ood-benchmark`).
 - [ ] **Phase 3**: Live VLM closed-loop recovery on LIBERO + failure-to-recovery demo GIFs (`v0.3-vla-guard`).
 - [ ] **Phase 4**: Complete 4-mode ablation suite + cross-policy (ACT / Diffusion Policy) comparison + Streamlit replay dashboard.
 - [ ] **Phase 5**: GitHub Pages live benchmark portal + `v1.0.0` portfolio release.

@@ -13,13 +13,14 @@ from rich.table import Table
 from vla_guard.eval.recorder import EpisodeGifRecorder, save_side_by_side_gif
 from vla_guard.eval.report import render_html_report
 from vla_guard.eval.runner import EvaluationRunner, aggregate_metrics
+from vla_guard.eval.stress_suite import run_stress_matrix
 from vla_guard.guard.vlm_reasoner import OpenAICompatibleVLMReasoner, RuleBasedMockReasoner
 from vla_guard.policy_server.base import BasePolicy, MockVLAPolicy
 from vla_guard.policy_server.client import RemotePolicyClient
 from vla_guard.policy_server.smolvla_adapter import SmolVLAPolicyAdapter
 from vla_guard.sandbox.base import BaseSandboxEnv, MockManipulationEnv
 from vla_guard.sandbox.libero_wrapper import LiberoSandboxEnv
-from vla_guard.schemas import ModeMetrics, PerturbationConfig
+from vla_guard.schemas import ModeMetrics, PerturbationConfig, StressConditionSpec
 
 app = typer.Typer(
     name="vla-guard",
@@ -291,6 +292,138 @@ def demo(
     if html_out is not None:
         html_out.parent.mkdir(parents=True, exist_ok=True)
         html_out.write_text(render_html_report(metrics), encoding="utf-8")
+        console.print(f"[bold green]Exported static HTML report -> {html_out}[/bold green]")
+
+
+@app.command()
+def stress(
+    config_path: Path = typer.Option(
+        Path("configs/libero_ood_matrix.yaml"),
+        "--config",
+        "-c",
+        help="YAML multi-condition OOD stress-test matrix config.",
+    ),
+    backend: str = typer.Option(
+        "",
+        "--backend",
+        help="Override sandbox backend: mock | libero",
+    ),
+    policy_url: str | None = typer.Option(
+        None,
+        "--policy-url",
+        help="Remote `vla-guard serve` URL (e.g. http://127.0.0.1:8000).",
+    ),
+    episodes: int | None = typer.Option(
+        None, "--episodes", "-n", help="Override episodes per OOD condition."
+    ),
+    resume: bool = typer.Option(
+        True,
+        "--resume/--no-resume",
+        help="Resume from existing episodes.jsonl checkpoint in output_dir.",
+    ),
+    record_failures: bool = typer.Option(
+        True,
+        "--record-failures/--no-record-failures",
+        help="Save annotated GIF clips for failing episodes.",
+    ),
+    comparison_gif: Path | None = typer.Option(
+        None,
+        "--comparison-gif",
+        help="Optional side-by-side Clean vs OOD-Failure comparison GIF path.",
+    ),
+    html_out: Path | None = typer.Option(
+        Path("docs/index.html"),
+        "--html-out",
+        help="Optional static HTML report destination.",
+    ),
+) -> None:
+    """Run a resumable multi-condition 4D OOD stress-test matrix and classify Failure Taxonomy."""
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    resolved_backend = backend or str(raw.get("backend", "mock"))
+    tasks: list[str] = [str(t) for t in raw.get("tasks", ["0"])]
+    num_eps = episodes if episodes is not None else int(raw.get("episodes_per_condition", 5))
+    seed = int(raw.get("seed", 42))
+    max_steps = int(raw.get("max_steps", 260))
+    output_dir = Path(raw.get("output_dir", "outputs/ood_matrix"))
+    conditions = [StressConditionSpec.model_validate(item) for item in raw.get("conditions", [])]
+
+    env: BaseSandboxEnv
+    if resolved_backend == "mock":
+        env = MockManipulationEnv(max_steps=max_steps)
+    elif resolved_backend == "libero":
+        env = LiberoSandboxEnv(
+            suite_name=str(raw.get("suite", "libero_spatial")),
+            camera_resolution=int(raw.get("camera_resolution", 256)),
+            max_steps=max_steps,
+        )
+    else:
+        raise typer.BadParameter(f"Unknown backend '{resolved_backend}'.")
+
+    pol: BasePolicy
+    remote_client: RemotePolicyClient | None = None
+    if policy_url:
+        remote_client = RemotePolicyClient(base_url=policy_url)
+        health = remote_client.health()
+        console.print(
+            f"[green]Connected to remote policy server:[/green] "
+            f"{health.policy_name} (device={health.device}, action_dim={health.action_dim})"
+        )
+        pol = remote_client
+    elif str(raw.get("policy", "mock_vla")) == "smolvla":
+        pol = SmolVLAPolicyAdapter(
+            model_id=str(raw.get("model_id", "lerobot/smolvla_libero")),
+            device=str(raw.get("device", "cuda")),
+        )
+    else:
+        pol = MockVLAPolicy()
+
+    runner = EvaluationRunner(env=env, policy=pol, max_steps=max_steps)
+
+    def _log_ep(ep) -> None:  # type: ignore[no-untyped-def]
+        status = (
+            "[green]OK[/green]"
+            if ep.success
+            else f"[red]FAIL ({ep.passive_failure_mode.value})[/red]"
+        )
+        console.print(
+            f"  [{ep.mode}] ep={ep.episode_id} | {status} | steps={ep.steps} | "
+            f"events={ep.perturbation_events}"
+        )
+
+    try:
+        metrics = run_stress_matrix(
+            runner=runner,
+            tasks=tasks,
+            conditions=conditions,
+            episodes_per_condition=num_eps,
+            seed=seed,
+            output_dir=output_dir,
+            resume=resume,
+            record_failure_clips=record_failures,
+            comparison_gif_out=comparison_gif,
+            on_episode_done=_log_ep,
+        )
+    finally:
+        if remote_client is not None:
+            remote_client.close()
+        if isinstance(env, LiberoSandboxEnv):
+            env.close()
+
+    _render_metrics_table(f"VLA-Guard 4D OOD Stress Matrix ({resolved_backend})", metrics)
+
+    if html_out is not None:
+        html_out.parent.mkdir(parents=True, exist_ok=True)
+        html_out.write_text(
+            render_html_report(
+                metrics,
+                title="VLA-Guard · 4D OOD Stress-Test Benchmark",
+                subtitle=(
+                    f"Real 3D Benchmark · Backend: {resolved_backend} · "
+                    f"Suite: {raw.get('suite', 'mock')} · {num_eps} eps/condition"
+                ),
+            ),
+            encoding="utf-8",
+        )
         console.print(f"[bold green]Exported static HTML report -> {html_out}[/bold green]")
 
 

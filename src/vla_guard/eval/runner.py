@@ -6,6 +6,7 @@ import json
 from collections import Counter, deque
 from pathlib import Path
 
+from vla_guard.eval.failure_analyzer import PassiveFailureAnalyzer
 from vla_guard.eval.recorder import EpisodeGifRecorder
 from vla_guard.guard.recovery_fsm import RecoveryConfig, RecoveryFSM
 from vla_guard.guard.vlm_reasoner import BaseVLMReasoner, RuleBasedMockReasoner
@@ -33,8 +34,11 @@ def aggregate_metrics(mode: str, episodes: list[EpisodeSummary]) -> ModeMetrics:
     recovered = sum(1 for ep in recovery_attempts if ep.recovered_after_failure)
     taxonomy: Counter[str] = Counter()
     for ep in episodes:
-        for ft in ep.failure_types:
-            taxonomy[ft.value] += 1
+        if ep.failure_types:
+            for ft in ep.failure_types:
+                taxonomy[ft.value] += 1
+        elif ep.passive_failure_mode != FailureType.NONE:
+            taxonomy[ep.passive_failure_mode.value] += 1
 
     return ModeMetrics(
         mode=mode,
@@ -92,6 +96,9 @@ class EvaluationRunner:
         watchdog = KinematicWatchdog(self.watchdog_config, max_steps=self.max_steps)
         watchdog.reset(max_steps=self.max_steps)
 
+        passive = PassiveFailureAnalyzer(self.watchdog_config, max_steps=self.max_steps)
+        passive.reset(max_steps=self.max_steps)
+
         fsm = RecoveryFSM(self.recovery_config)
         self.policy.reset()
 
@@ -121,6 +128,7 @@ class EvaluationRunner:
                 banner = f"Injected: {phys_event}"
             perturbed_obs = perturber.perturb_observation(obs)
             frame_ring.append(perturbed_obs.rgb_overview)
+            passive.observe(perturbed_obs)
 
             frame_status = fsm.state.value
             if guard_mode in ("naive_retry", "full_vla_guard") and fsm.state == FSMState.NORMAL:
@@ -217,6 +225,7 @@ class EvaluationRunner:
                 break
 
         mean_policy_ms = sum(policy_latencies) / len(policy_latencies) if policy_latencies else 0.0
+        passive_mode = passive.classify(success=success, perturbation_events=perturber.events)
         return EpisodeSummary(
             episode_id=episode_id,
             task=resolved_instruction,
@@ -229,6 +238,9 @@ class EvaluationRunner:
             recoveries_attempted=recoveries_attempted,
             recovered_after_failure=bool(success and had_failure_event),
             failure_types=failure_types,
+            passive_failure_mode=passive_mode,
+            first_anomaly_step=passive.first_anomaly_step,
+            perturbation_events=list(perturber.events),
             mean_policy_latency_ms=round(mean_policy_ms, 3),
             total_vlm_latency_ms=round(sum(vlm_latencies), 2),
         )

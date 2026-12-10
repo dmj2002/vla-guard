@@ -179,23 +179,39 @@ class LiberoSandboxEnv(BaseSandboxEnv):
         return self._to_observation(raw_obs), done, info
 
     def apply_object_shift(self, delta_xyz: tuple[float, float, float]) -> None:
-        """Shift the first movable free-joint object in MuJoCo state mid-episode."""
+        """Shift the primary manipulated free-joint object in MuJoCo state mid-episode."""
         if self._env is None or not hasattr(self._env, "sim"):
             return
         sim = self._env.sim
         model = sim.model
         data = sim.data
         joint_names = getattr(model, "joint_names", ())
+
+        candidates: list[tuple[str, int]] = []
         for jname in joint_names:
             lower = str(jname).lower()
             if any(skip in lower for skip in ("robot", "gripper", "panda", "table", "cabinet")):
                 continue
             qpos_addr = model.get_joint_qpos_addr(jname)
             if isinstance(qpos_addr, tuple) and (qpos_addr[1] - qpos_addr[0]) == 7:
-                start = qpos_addr[0]
-                data.qpos[start : start + 3] += np.asarray(delta_xyz, dtype=np.float64)
-                sim.forward()
-                return
+                candidates.append((str(jname), qpos_addr[0]))
+
+        if not candidates:
+            return
+
+        # Prefer a free-joint object whose name matches keywords in the task instruction
+        lang_tokens = {
+            tok.strip(".,") for tok in self._task_language.lower().split() if len(tok) > 2
+        }
+        chosen_start = candidates[0][1]
+        for jname, start in candidates:
+            j_lower = jname.lower()
+            if any(tok in j_lower for tok in lang_tokens):
+                chosen_start = start
+                break
+
+        data.qpos[chosen_start : chosen_start + 3] += np.asarray(delta_xyz, dtype=np.float64)
+        sim.forward()
 
     def force_gripper_slip(self) -> None:
         """Trigger a 2-step open-gripper slip override during the next environment steps."""

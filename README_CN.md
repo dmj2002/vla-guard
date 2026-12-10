@@ -13,17 +13,25 @@
 
 ## 真实 3D 仿真实测展示（`SmolVLA` + `LIBERO-Spatial`）
 
-通过本项目解耦式 Client-Server 策略服务，已在单卡笔记本 **NVIDIA RTX 2050（4 GB 显存）+ WSL2 Ubuntu 22.04** 上实测跑通真实 3D 机械臂闭环（`MUJOCO_GL=osmesa` + `bfloat16`）：
+通过本项目解耦式 Client-Server 策略服务（服务端 10 步 Action Chunk 批量返回），已在单卡笔记本 **NVIDIA RTX 2050（4 GB 显存）+ WSL2 Ubuntu 22.04** 上实测跑通完整 4D OOD 压测矩阵（`MUJOCO_GL=osmesa` + `bfloat16`，**峰值显存仅 925 MiB**）：
 
-| 实测指标 | 结果（`lerobot/smolvla_libero` · `libero_spatial` Task 0–2） |
-| :--- | :--- |
-| **干净基线成功率** | **100.0%（3 / 3 全部完成）**（平均 **109.0 步**） |
-| **实测峰值显存** | **925 MiB**（4 GB 入门消费卡轻松承载） |
-| **双进程 C/S 单步延迟** | **~81–86 ms / 步**（稳态 HTTP 往返 + GPU 推理） |
+### Phase 2 · 真实 6 工况 4D OOD 压测基准（`lerobot/smolvla_libero`，18 个真实 3D 回合）
+
+| 压测工况 | 成功率 | 相比 Clean 衰减 | 平均步数 | 主要失败模式 |
+| :--- | ---: | ---: | ---: | :--- |
+| **`clean`**（无扰动基线） | **100.0% (3/3)** | — | 83.3 | `NONE`（Watchdog 0% 误报） |
+| **`ood_prompt`**（干扰从句指令改写） | **66.7% (2/3)** | -33.3 pp | 129.7 | `INCOMPLETE_TIMEOUT` (1) |
+| **`ood_visual`**（变暗/模糊/随机遮挡） | **33.3% (1/3)** | -66.7 pp | 155.0 | `COLLISION_STUCK` (2) |
+| **`ood_control`**（4 步控制延迟 + 噪声） | **0.0% (0/3)** | **-100.0 pp** | 200.0 | `COLLISION_STUCK` (3) |
+| **`ood_physical`**（目标黑碗位移 + 打滑） | **0.0% (0/3)** | **-100.0 pp** | 200.0 | `SLIP_DROP` (3) |
+| **`ood_combined`**（四维扰动同时叠加） | **0.0% (0/3)** | **-100.0 pp** | 200.0 | `SLIP_DROP` (3) |
+
+**真实失败模式统计（共 12 个失败回合）：** `SLIP_DROP` **50.0%** (6) · `COLLISION_STUCK` **41.7%** (5) · `INCOMPLETE_TIMEOUT` **8.3%** (1)。
 
 <p align="center">
-  <img src="assets/libero_smolvla_baseline.gif" alt="LIBERO SmolVLA 真实 3D 仿真" width="280" />
+  <img src="assets/libero_ood_failure.gif" alt="LIBERO 干净成功 vs 物理扰动失败 真实 3D 对比" width="540" />
 </p>
+<p align="center"><em>左：无扰动基线 78 步顺利完成 · 右：抓取中途遭遇目标碗位移 + 打滑后原始 SmolVLA 崩溃（本机 RTX 2050 实录）。</em></p>
 
 ---
 
@@ -75,11 +83,12 @@ uv run vla-guard eval \
   --episodes 5
 ```
 
-### 3. Linux / AutoDL 云端 GPU 一键跑真实 `SmolVLA` + `LIBERO`
+### 3. Linux / WSL2 / AutoDL GPU 一键跑真实 `SmolVLA` + `LIBERO`
 
 ```bash
 bash scripts/setup_gpu_linux.sh
-bash scripts/run_phase1_libero.sh
+bash scripts/run_phase1_libero.sh       # 跑干净 3D 基线
+bash scripts/run_phase2_ood_libero.sh   # 跑 6 工况 4D OOD 压测矩阵（支持断点续跑）
 ```
 
 如需接入真实 VLM API（Qwen-VL / Gemini / OpenAI / 本地 vLLM），复制 `.env.example` 为 `.env` 并填写 `VLA_GUARD_VLM_*` 环境变量即可。
@@ -99,7 +108,7 @@ bash scripts/run_phase1_libero.sh
 
 - [x] **Phase 0**：工程骨架、Pydantic 契约、四维 OOD 扰动引擎、快慢双系统 Watchdog + VLM + Recovery FSM、单测与端到端测试、GitHub Actions CI、GitHub Pages 报告生成器。
 - [x] **Phase 1**：解耦式 FastAPI `policy_server` + `RemotePolicyClient`、`SmolVLAPolicyAdapter`（`LeRobot`）、`LiberoSandboxEnv`（7-DoF 动作空间与 MuJoCo 外力注入钩子）、HUD 对比 GIF 录制器及 Linux/AutoDL 一键部署脚本（`v0.1-mvp`）。
-- [ ] **Phase 2**：完成 LIBERO 全量四维 OOD 压测与失败模式分类统计（`v0.2-ood-benchmark`）。
+- [x] **Phase 2**：断点续跑 6 工况 4D OOD 压测矩阵（`vla-guard stress --resume`）、10 步 Chunk 批量服务端返回、被动式 Failure Taxonomy 分析器、真实 `LIBERO-Spatial + SmolVLA` 衰减基准（`100% -> 0%`）及双屏 3D 失败对比动图（`v0.2-ood-benchmark`）。
 - [ ] **Phase 3**：真实 VLM 闭环自恢复联调与“失败→诊断→自恢复”对比 GIF 录制（`v0.3-vla-guard`）。
 - [ ] **Phase 4**：全量 4 组消融实验 + 跨策略（ACT / Diffusion Policy）对比 + Streamlit 交互回放看板。
 - [ ] **Phase 5**：启用 GitHub Pages 在线展示页 + 发布 `v1.0.0` 完整求职作品集。

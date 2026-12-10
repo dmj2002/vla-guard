@@ -18,13 +18,15 @@ class WatchdogTrigger(str, Enum):
 
 
 class FailureType(str, Enum):
-    """Structured failure taxonomy emitted by the slow-path VLM reasoner."""
+    """Structured failure taxonomy emitted by passive analysis or slow-path VLM reasoning."""
 
     NONE = "NONE"
     GRASP_MISS = "GRASP_MISS"
     SLIP_DROP = "SLIP_DROP"
     COLLISION_STUCK = "COLLISION_STUCK"
+    OSCILLATION_LOOP = "OSCILLATION_LOOP"
     WRONG_OBJECT = "WRONG_OBJECT"
+    INCOMPLETE_TIMEOUT = "INCOMPLETE_TIMEOUT"
     UNRECOVERABLE = "UNRECOVERABLE"
 
 
@@ -70,7 +72,9 @@ class ActionChunk(BaseModel):
 class VisualPerturbationConfig(BaseModel):
     enabled: bool = False
     brightness_delta: float = Field(default=0.0, ge=-0.8, le=0.8)
+    color_jitter_rgb: tuple[float, float, float] = (0.0, 0.0, 0.0)
     gaussian_noise_std: float = Field(default=0.0, ge=0.0, le=64.0)
+    gaussian_blur_radius: float = Field(default=0.0, ge=0.0, le=5.0)
     occlusion_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     occlusion_patch_ratio: float = Field(default=0.15, ge=0.05, le=0.5)
 
@@ -131,8 +135,20 @@ class EpisodeSummary(BaseModel):
     recoveries_attempted: int = 0
     recovered_after_failure: bool = False
     failure_types: list[FailureType] = Field(default_factory=list)
+    passive_failure_mode: FailureType = FailureType.NONE
+    first_anomaly_step: int | None = None
+    perturbation_events: list[str] = Field(default_factory=list)
     mean_policy_latency_ms: float = 0.0
     total_vlm_latency_ms: float = 0.0
+
+
+class StressConditionSpec(BaseModel):
+    """Named perturbation condition inside a multi-condition OOD stress-test matrix."""
+
+    name: str
+    description: str = ""
+    guard_mode: str = "disabled"
+    perturbation: PerturbationConfig = Field(default_factory=PerturbationConfig)
 
 
 class ModeMetrics(BaseModel):

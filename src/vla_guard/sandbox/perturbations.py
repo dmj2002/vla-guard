@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 
 import numpy as np
+from PIL import Image, ImageFilter
 
 from vla_guard.sandbox.base import BaseSandboxEnv
 from vla_guard.schemas import Observation, PerturbationConfig
@@ -14,6 +15,12 @@ _NOISY_PREFIXES = (
     "Quickly try to ",
     "Carefully ",
     "Ignoring any clutter nearby, ",
+)
+
+_DISTRACTOR_CLAUSES = (
+    "even though the kitchen lighting is dim and someone moved the dishes earlier, ",
+    "without touching the stove or the wooden drawer on the right side, ",
+    "as smoothly as possible before the timer runs out, ",
 )
 
 
@@ -27,6 +34,7 @@ class PerturbationPipeline:
         self._last_frame_overview: np.ndarray | None = None
         self._physical_applied = False
         self._slip_applied = False
+        self.events: list[str] = []
 
     def reset(self, seed: int | None = None) -> None:
         if seed is not None:
@@ -35,13 +43,28 @@ class PerturbationPipeline:
         self._last_frame_overview = None
         self._physical_applied = False
         self._slip_applied = False
+        self.events.clear()
 
     def perturb_prompt(self, instruction: str) -> str:
         if not (self.config.enabled and self.config.prompt.enabled):
             return instruction
         clean = instruction.replace("_", " ").strip()
+        style = self.config.prompt.paraphrase_style
         prefix = str(self._rng.choice(_NOISY_PREFIXES))
-        return f"{prefix}{clean} right away."
+
+        if style == "distractor_clauses":
+            clause = str(self._rng.choice(_DISTRACTOR_CLAUSES))
+            rewritten = f"{prefix}{clause}{clean} right away."
+        elif style == "verbose_ambiguous":
+            rewritten = (
+                f"Kitchen assistant request: first verify the tabletop workspace, then {clean}, "
+                "and make sure everything stays neat right away."
+            )
+        else:
+            rewritten = f"{prefix}{clean} right away."
+
+        self.events.append(f"PROMPT_REWRITE({style})")
+        return rewritten
 
     def perturb_observation(self, obs: Observation) -> Observation:
         if not self.config.enabled:
@@ -104,18 +127,22 @@ class PerturbationPipeline:
         if not self._physical_applied and obs.step >= self.config.physical.trigger_step:
             env.apply_object_shift(self.config.physical.object_shift_xyz)
             self._physical_applied = True
-            return "OBJECT_SHIFT"
+            tag = f"OBJECT_SHIFT@step={obs.step}"
+            self.events.append(tag)
+            return tag
 
         grasped = bool(obs.metadata.get("grasped", False))
         if (
             grasped
             and not self._slip_applied
-            and obs.ee_pos[2] > 0.12
+            and obs.step > 15
             and self._rng.random() < self.config.physical.gripper_slip_prob
         ):
             env.force_gripper_slip()
             self._slip_applied = True
-            return "GRIPPER_SLIP"
+            tag = f"GRIPPER_SLIP@step={obs.step}"
+            self.events.append(tag)
+            return tag
 
         return None
 
@@ -124,9 +151,20 @@ class PerturbationPipeline:
         self._action_queue.clear()
 
     def _apply_visual_shift(self, image: np.ndarray) -> np.ndarray:
-        img = image.astype(np.float32)
+        arr = np.asarray(image, dtype=np.uint8)
+        if self.config.visual.gaussian_blur_radius > 0.0:
+            pil = Image.fromarray(arr).filter(
+                ImageFilter.GaussianBlur(radius=self.config.visual.gaussian_blur_radius)
+            )
+            arr = np.asarray(pil, dtype=np.uint8)
+
+        img = arr.astype(np.float32)
         if self.config.visual.brightness_delta != 0.0:
             img = img * (1.0 + self.config.visual.brightness_delta)
+        cj = self.config.visual.color_jitter_rgb
+        if any(c != 0.0 for c in cj):
+            gains = np.array([1.0 + cj[0], 1.0 + cj[1], 1.0 + cj[2]], dtype=np.float32)
+            img = img * gains.reshape(1, 1, 3)
         if self.config.visual.gaussian_noise_std > 0.0:
             img += self._rng.normal(0.0, self.config.visual.gaussian_noise_std, size=img.shape)
         img = np.clip(img, 0.0, 255.0).astype(np.uint8)

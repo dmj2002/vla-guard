@@ -1,0 +1,95 @@
+experiment_name: libero_spatial_4d_ood_matrix
+seed: 42
+backend: libero
+suite: libero_spatial
+camera_resolution: 256
+policy: smolvla
+model_id: lerobot/smolvla_libero
+device: cuda
+episodes_per_condition: 3
+max_steps: 200
+output_dir: outputs/libero_spatial_4d_ood_matrix
+tasks:
+  - "0"
+  - "2"
+  - "3"
+  - "1"
+  - "4"
+
+conditions:
+  - name: clean
+    description: Standard LIBERO-Spatial benchmark without perturbation.
+    guard_mode: disabled
+    perturbation:
+      enabled: false
+
+  - name: ood_visual
+    description: Darkened lighting, color shift, Gaussian blur/noise, and camera occlusion patches.
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.45
+        color_jitter_rgb: [0.25, -0.20, -0.25]
+        gaussian_noise_std: 22.0
+        gaussian_blur_radius: 1.5
+        occlusion_prob: 0.40
+        occlusion_patch_ratio: 0.28
+
+  - name: ood_control
+    description: 4-step control latency, Gaussian action jitter, and 25% frame drops.
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      control:
+        enabled: true
+        action_delay_steps: 4
+        action_noise_std: 0.14
+        frame_drop_prob: 0.25
+
+  - name: ood_physical
+    description: Mid-approach target bowl displacement (+9cm X, -7cm Y) and mid-lift gripper slip.
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      physical:
+        enabled: true
+        trigger_step: 22
+        object_shift_xyz: [0.09, -0.07, 0.0]
+        gripper_slip_prob: 0.35
+
+  - name: ood_prompt
+    description: Distractor-clause colloquial natural language rewrites.
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+
+  - name: ood_combined
+    description: Simultaneous visual, control, physical, and prompt OOD perturbations.
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.35
+        gaussian_noise_std: 16.0
+        gaussian_blur_radius: 1.0
+        occlusion_prob: 0.25
+        occlusion_patch_ratio: 0.22
+      control:
+        enabled: true
+        action_delay_steps: 2
+        action_noise_std: 0.08
+        frame_drop_prob: 0.15
+      physical:
+        enabled: true
+        trigger_step: 22
+        object_shift_xyz: [0.08, -0.06, 0.0]
+        gripper_slip_prob: 0.30
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
