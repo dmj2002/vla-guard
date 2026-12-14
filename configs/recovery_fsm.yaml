@@ -1,22 +1,56 @@
+# Default VLA-Guard Proactive Perception Gate, Fast-Path Watchdog, Slow-Path VLM, & RecoveryFSM.
+# Load in CLI with: `vla-guard eval --guard-config configs/recovery_fsm.yaml ...`
+# or reference via `guard_config: configs/recovery_fsm.yaml` inside any benchmark YAML.
+
+perception_gate:
+  enabled: true
+  min_brightness: 0.16
+  max_dark_pixel_ratio: 0.38
+  dark_pixel_threshold: 18
+  max_hold_steps: 65
+  enable_auto_exposure: true
+  auto_exposure_trigger_brightness: 0.28
+  auto_exposure_target_brightness: 0.45
+
 watchdog:
   window_size: 16
+  control_hz: 20.0
+  # Optional frequency-invariant durations (when set, override window_size / cooldown_steps):
+  # window_seconds: 0.8
+  # cooldown_seconds: 1.6
   stagnation_min_displacement: 0.010
+  joint_stagnation_min_norm: 0.020
   oscillation_path_ratio: 3.5
   oscillation_min_path_length: 0.08
   slip_gripper_threshold: 0.08
   slip_lift_min_dz: 0.015
   cooldown_steps: 32
   max_step_timeout_ratio: 0.48
+  enable_action_mismatch: true
+  action_mismatch_window: 18
+  action_mismatch_min_cmd_norm: 0.45
+  action_mismatch_max_disp_per_step: 0.0005
 
 vlm_reasoner:
   provider: openai_compatible
-  model: qwen2.5-vl-7b-instruct
-  timeout_seconds: 15.0
+  # Omit `model` to inherit VLA_GUARD_VLM_MODEL from .env (e.g. qwen3.8-omni-flash)
+  # model: qwen3.8-omni-flash
+  timeout_seconds: 30.0
   min_confidence: 0.55
+  prompt_context: ""
 
 recovery_fsm:
   max_retries_per_episode: 3
   retreat_height_delta: 0.12
   retreat_steps: 6
+  reanchor_steps: 14
+  adaptive_reanchor: true
+  max_reanchor_steps: 32
+  reanchor_tolerance: 0.025
+  max_spatial_offset: 0.12
+  enable_multi_anchor_escalation: true
+  pregrasp_hover_clearance: 0.09
+  joint_step_limit: 0.08
+  joint_tolerance: 0.03
   flush_action_chunk_on_recovery: true
   abort_on_unrecoverable: true

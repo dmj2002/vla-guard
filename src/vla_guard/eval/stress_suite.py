@@ -8,7 +8,7 @@ from pathlib import Path
 
 from vla_guard.eval.recorder import EpisodeGifRecorder, save_side_by_side_gif
 from vla_guard.eval.runner import EvaluationRunner, aggregate_metrics
-from vla_guard.schemas import EpisodeSummary, ModeMetrics, StressConditionSpec
+from vla_guard.schemas import EpisodeSummary, ModeMetrics, RunManifest, StressConditionSpec
 
 
 def _load_existing_episodes(jsonl_path: Path) -> list[EpisodeSummary]:
@@ -34,6 +34,8 @@ def run_stress_matrix(
     record_failure_clips: bool = True,
     comparison_gif_out: Path | None = None,
     on_episode_done: Callable[[EpisodeSummary], None] | None = None,
+    experiment_name: str | None = None,
+    manifest: RunManifest | None = None,
 ) -> list[ModeMetrics]:
     """Execute a multi-condition OOD benchmark with incremental JSONL checkpointing & resume."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -165,5 +167,11 @@ def run_stress_matrix(
 
     with (output_dir / "summary.json").open("w", encoding="utf-8") as f:
         json.dump([m.model_dump() for m in metrics], f, indent=2)
+
+    resolved_manifest = manifest or runner.build_manifest(experiment_name or output_dir.name)
+    (output_dir / "run_manifest.json").write_text(
+        resolved_manifest.model_dump_json(indent=2),
+        encoding="utf-8",
+    )
 
     return metrics

@@ -1,0 +1,114 @@
+experiment_name: libero_full40_ablation
+seed: 42
+backend: libero
+camera_resolution: 256
+policy: smolvla
+model_id: lerobot/smolvla_libero
+device: cuda
+dtype: bfloat16
+output_dir: outputs/libero_full40_ablation
+
+# Full 40-task LIBERO ablation across all 4 standard benchmark suites (40 tasks x 4 modes = 160 episodes).
+# Step budgets & Watchdog attempt timeout ratios are scaled per suite so post-recovery execution has
+# sufficient budget (especially on dual-stage long-horizon libero_10 tasks) without clean false alarms.
+suites:
+  - name: libero_spatial
+    label: "LIBERO-Spatial (Relational Pick & Place)"
+    max_steps: 340
+    watchdog:
+      max_step_timeout_ratio: 0.50
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+  - name: libero_object
+    label: "LIBERO-Object (Grocery Pick & Place)"
+    max_steps: 340
+    watchdog:
+      max_step_timeout_ratio: 0.50
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+  - name: libero_goal
+    label: "LIBERO-Goal (Articulated & Multi-Skill)"
+    max_steps: 340
+    watchdog:
+      max_step_timeout_ratio: 0.50
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+  - name: libero_10
+    label: "LIBERO-10 (Long-Horizon Dual-Stage)"
+    max_steps: 640
+    watchdog:
+      max_step_timeout_ratio: 0.55
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+conditions:
+  - name: clean_baseline
+    description: Nominal LIBERO benchmark without perturbation.
+    guard_mode: disabled
+    perturbation:
+      enabled: false
+
+  - name: ood_no_guard
+    description: Transient early camera blackout + control burst (steps 0-55) + distractor prompt (no guard).
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.35
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+
+  - name: naive_retry
+    description: 20Hz Watchdog + blind SO(3) 6-DoF home-pose retreat only (no VLM diagnosis or prompt cleanup).
+    guard_mode: naive_retry
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.35
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+
+  - name: full_vla_guard
+    description: Full VLA-Guard (20Hz Watchdog + live Qwen3.8-Omni-Flash + prompt refinement + SO(3) 6-DoF reset).
+    guard_mode: full_vla_guard
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.35
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses

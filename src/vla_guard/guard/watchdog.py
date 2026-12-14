@@ -1,4 +1,4 @@
-"""Fast-path 20Hz kinematic watchdog for zero-overhead anomaly detection."""
+"""Fast-path kinematic watchdog for zero-overhead, frequency-aware anomaly detection."""
 
 from __future__ import annotations
 
@@ -12,7 +12,11 @@ from vla_guard.schemas import Observation, WatchdogAlert, WatchdogTrigger
 
 class WatchdogConfig(BaseModel):
     window_size: int = Field(default=16, ge=4)
+    control_hz: float = Field(default=20.0, gt=0.0)
+    window_seconds: float | None = Field(default=None, gt=0.0)
+    cooldown_seconds: float | None = Field(default=None, gt=0.0)
     stagnation_min_displacement: float = Field(default=0.010, gt=0.0)
+    joint_stagnation_min_norm: float = Field(default=0.020, gt=0.0)
     oscillation_path_ratio: float = Field(default=3.5, gt=1.0)
     oscillation_min_path_length: float = Field(default=0.08, gt=0.0)
     oscillation_min_reversals: int = Field(default=3, ge=2)
@@ -22,20 +26,40 @@ class WatchdogConfig(BaseModel):
     slip_min_height_above_lowest: float = Field(default=0.05, gt=0.0)
     cooldown_steps: int = Field(default=32, ge=1)
     max_step_timeout_ratio: float = Field(default=0.48, gt=0.1, le=1.0)
+    enable_action_mismatch: bool = True
+    action_mismatch_window: int = Field(default=18, ge=4)
+    action_mismatch_min_cmd_norm: float = Field(default=0.45, gt=0.0)
+    action_mismatch_max_disp_per_step: float = Field(default=0.0005, gt=0.0)
+
+    def effective_window_size(self) -> int:
+        if self.window_seconds is not None:
+            return max(4, round(self.window_seconds * self.control_hz))
+        return self.window_size
+
+    def effective_cooldown_steps(self) -> int:
+        if self.cooldown_seconds is not None:
+            return max(1, round(self.cooldown_seconds * self.control_hz))
+        return self.cooldown_steps
 
 
 class KinematicWatchdog:
     """Detects stagnation, oscillation, unexpected gripper slip, and timeout at control frequency.
 
-    Relies exclusively on proprioception (end-effector pose + gripper width), requiring zero
-    simulator privileged state so the module transfers cleanly to real robot deployments.
+    Relies exclusively on proprioception (end-effector pose / joint positions + gripper width),
+    requiring zero simulator privileged state so the module transfers cleanly across simulators
+    and real ROS2 robot deployments at any control frequency.
     """
 
     def __init__(self, config: WatchdogConfig | None = None, max_steps: int = 120) -> None:
         self.config = config or WatchdogConfig()
         self.max_steps = max_steps
-        self._ee_history: deque[np.ndarray] = deque(maxlen=self.config.window_size)
-        self._gripper_history: deque[float] = deque(maxlen=self.config.window_size)
+        self._window = self.config.effective_window_size()
+        self._cooldown = self.config.effective_cooldown_steps()
+        self._ee_history: deque[np.ndarray] = deque(maxlen=self._window)
+        self._qpos_history: deque[np.ndarray] = deque(maxlen=self._window)
+        self._gripper_history: deque[float] = deque(maxlen=self._window)
+        self._cmd_norm_history: deque[float] = deque(maxlen=self.config.action_mismatch_window)
+        self._step_disp_history: deque[float] = deque(maxlen=self.config.action_mismatch_window)
         self._last_alert_step: int = -10_000
         self._attempt_start_step: int = 0
         self._had_object_grip: bool = False
@@ -45,7 +69,10 @@ class KinematicWatchdog:
         if max_steps is not None:
             self.max_steps = max_steps
         self._ee_history.clear()
+        self._qpos_history.clear()
         self._gripper_history.clear()
+        self._cmd_norm_history.clear()
+        self._step_disp_history.clear()
         self._last_alert_step = -10_000
         self._attempt_start_step = 0
         self._had_object_grip = False
@@ -54,36 +81,49 @@ class KinematicWatchdog:
     def clear_history(self, current_step: int) -> None:
         """Reset sliding trajectory buffers and per-attempt timeout clock after recovery."""
         self._ee_history.clear()
+        self._qpos_history.clear()
         self._gripper_history.clear()
+        self._cmd_norm_history.clear()
+        self._step_disp_history.clear()
         self._had_object_grip = False
         self._min_z_seen = float("inf")
         self._attempt_start_step = current_step
         self._last_alert_step = current_step
 
-    def update(self, obs: Observation) -> WatchdogAlert | None:
+    def update(
+        self,
+        obs: Observation,
+        last_action: list[float] | None = None,
+    ) -> WatchdogAlert | None:
         ee = np.array(obs.ee_pos, dtype=np.float64)
+        if self._ee_history:
+            step_disp = float(np.linalg.norm(ee - self._ee_history[-1]))
+            if last_action is not None and len(last_action) >= 3:
+                cmd_norm = float(np.linalg.norm(np.asarray(last_action[:3], dtype=np.float64)))
+                self._cmd_norm_history.append(cmd_norm)
+                self._step_disp_history.append(step_disp)
         self._ee_history.append(ee)
+        if obs.qpos is not None and len(obs.qpos) > 0:
+            self._qpos_history.append(np.asarray(obs.qpos, dtype=np.float64))
         self._gripper_history.append(obs.gripper_width)
         self._min_z_seen = min(self._min_z_seen, float(ee[2]))
 
         was_holding = self._had_object_grip
-        # Track whether gripper appeared to hold a non-zero object width (0.12 .. 0.85)
         if 0.12 <= obs.gripper_width <= 0.85:
             self._had_object_grip = True
         elif obs.gripper_width > 0.90:
             self._had_object_grip = False
 
-        if obs.step - self._last_alert_step < self.config.cooldown_steps:
+        if obs.step - self._last_alert_step < self._cooldown:
             return None
 
-        # 1. Gripper slip / drop check (fast trigger, handles both collapse-to-0 and mid-lift open)
+        # 1. Gripper slip / drop check (handles both collapse-to-0 and mid-lift open)
         if len(self._ee_history) >= 2 and was_holding:
             prev_ee = self._ee_history[-2]
             prev_g = self._gripper_history[-2]
             dz = float(ee[2] - prev_ee[2])
             height_above_lowest = float(ee[2]) - self._min_z_seen
 
-            # Case A: gripper collapsed onto empty air after grasp
             if (
                 prev_g >= 0.12
                 and obs.gripper_width <= self.config.slip_gripper_threshold
@@ -100,7 +140,6 @@ class KinematicWatchdog:
                     ),
                 )
 
-            # Case B: unintentional mid-air open while lifted well above grasp height
             if (
                 prev_g <= 0.70
                 and (obs.gripper_width - prev_g) >= self.config.slip_open_jump_threshold
@@ -118,7 +157,32 @@ class KinematicWatchdog:
                     ),
                 )
 
-        if len(self._ee_history) < self.config.window_size:
+        # 1b. Early command-vs-displacement tracking residual (catches collisions before timeout)
+        if (
+            self.config.enable_action_mismatch
+            and len(self._cmd_norm_history) >= self.config.action_mismatch_window
+        ):
+            g_recent = list(self._gripper_history)[-self.config.action_mismatch_window :]
+            grip_changing = (max(g_recent) - min(g_recent)) > 0.25
+            mean_cmd = float(np.mean(self._cmd_norm_history))
+            mean_disp = float(np.mean(self._step_disp_history))
+            if (
+                not grip_changing
+                and mean_cmd >= self.config.action_mismatch_min_cmd_norm
+                and mean_disp <= self.config.action_mismatch_max_disp_per_step
+            ):
+                return self._emit(
+                    step=obs.step,
+                    trigger=WatchdogTrigger.ACTION_MISMATCH,
+                    score=mean_cmd / max(mean_disp, 1e-5),
+                    details=(
+                        f"Command-tracking residual detected over {len(self._cmd_norm_history)} "
+                        f"steps: mean |cmd|={mean_cmd:.3f} vs mean EE disp={mean_disp:.4f}m "
+                        f"(likely collision/contact jam)."
+                    ),
+                )
+
+        if len(self._ee_history) < self._window:
             return None
 
         pts = np.stack(list(self._ee_history), axis=0)
@@ -127,8 +191,12 @@ class KinematicWatchdog:
         path_length = float(np.sum(step_lengths))
         net_disp = float(np.linalg.norm(pts[-1] - pts[0]))
 
-        # Count motion direction reversals to distinguish true back-and-forth jitter from
-        # normal single-reversal pick-and-lift trajectories (descend -> grasp -> lift).
+        # Joint-space fallback displacement when robot reports qpos without moving Cartesian ee_pos
+        q_net_disp: float | None = None
+        if len(self._qpos_history) == self._window:
+            q_pts = np.stack(list(self._qpos_history), axis=0)
+            q_net_disp = float(np.linalg.norm(q_pts[-1] - q_pts[0]))
+
         reversals = 0
         prev_dir: np.ndarray | None = None
         for vec, length in zip(diffs, step_lengths, strict=True):
@@ -139,7 +207,6 @@ class KinematicWatchdog:
                 reversals += 1
             prev_dir = unit
 
-        # Check whether a deliberate gripper state change (open <-> close) occurred in the window
         g_vals = list(self._gripper_history)
         gripper_transition = (max(g_vals) - min(g_vals)) > 0.25
 
@@ -161,13 +228,17 @@ class KinematicWatchdog:
                 )
 
         # 3. Stagnation / stuck check (skip brief dwell during intentional grasp/release)
-        if net_disp < self.config.stagnation_min_displacement and not gripper_transition:
+        ee_stagnant = net_disp < self.config.stagnation_min_displacement
+        joints_moving = (
+            q_net_disp is not None and q_net_disp >= self.config.joint_stagnation_min_norm
+        )
+        if ee_stagnant and not joints_moving and not gripper_transition:
             return self._emit(
                 step=obs.step,
                 trigger=WatchdogTrigger.STAGNATION,
                 score=net_disp,
                 details=(
-                    f"EE net displacement {net_disp:.4f}m over {self.config.window_size} steps "
+                    f"EE net displacement {net_disp:.4f}m over {self._window} steps "
                     f"< threshold {self.config.stagnation_min_displacement:.4f}m."
                 ),
             )

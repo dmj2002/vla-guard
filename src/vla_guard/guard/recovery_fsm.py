@@ -1,4 +1,4 @@
-"""Closed-loop recovery state machine translating VLM diagnoses into executable primitives."""
+"""Control-space-agnostic closed-loop recovery state machine (Delta-OSC, Abs-Pose, Joint-Space)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,14 @@ from collections import deque
 import numpy as np
 from pydantic import BaseModel, Field
 
-from vla_guard.schemas import FSMState, Observation, RecoveryPrimitive, VLMDiagnosis
+from vla_guard.schemas import (
+    ControlMode,
+    FSMState,
+    Observation,
+    RecoveryPrimitive,
+    RobotSpec,
+    VLMDiagnosis,
+)
 
 
 def _axis_angle_to_rotmat(rotvec: np.ndarray) -> np.ndarray:
@@ -29,7 +36,6 @@ def _rotmat_to_axis_angle(R: np.ndarray) -> np.ndarray:
     if theta < 1e-6:
         return np.zeros(3, dtype=np.float64)
     if abs(math.pi - theta) < 1e-4:
-        # Near pi: extract axis from diagonal of (R + I) / 2
         diag = np.maximum(0.0, (np.diag(R) + 1.0) * 0.5)
         axis = np.sqrt(diag)
         return axis * theta
@@ -49,23 +55,66 @@ class RecoveryConfig(BaseModel):
     retreat_height_delta: float = Field(default=0.12, gt=0.0)
     retreat_steps: int = Field(default=6, ge=1)
     reanchor_steps: int = Field(default=14, ge=0)
+    adaptive_reanchor: bool = True
+    max_reanchor_steps: int = Field(default=32, ge=1)
     reanchor_tolerance: float = Field(default=0.025, gt=0.0)
     retreat_action_scale: float = Field(default=0.04, gt=0.0)
     reanchor_p_gain: float = Field(default=1.0, gt=0.0)
+    ori_p_gain: float = Field(default=2.5, gt=0.0)
+    ori_action_clip: float = Field(default=0.5, gt=0.0)
+    joint_step_limit: float = Field(default=0.08, gt=0.0)
+    joint_tolerance: float = Field(default=0.03, gt=0.0)
     flush_action_chunk_on_recovery: bool = True
     abort_on_unrecoverable: bool = True
     min_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
-    action_dim: int = Field(default=4, ge=4, le=14)
+    control_mode: ControlMode = ControlMode.DELTA_EEF_OSC
+    action_dim: int = Field(default=4, ge=1, le=32)
     gripper_open_cmd: float = Field(default=1.0, ge=-1.0, le=1.0)
+    gripper_indices: list[int] = Field(default_factory=lambda: [-1])
+    max_spatial_offset: float = Field(default=0.12, gt=0.0)
+    enable_multi_anchor_escalation: bool = True
+    pregrasp_hover_clearance: float = Field(default=0.09, gt=0.0)
+    bbox_workspace_span_xy: tuple[float, float] = (0.28, 0.28)
+
+    @classmethod
+    def from_robot_spec(
+        cls,
+        spec: RobotSpec,
+        base: RecoveryConfig | None = None,
+    ) -> RecoveryConfig:
+        """Bind a RecoveryConfig cleanly to an environment's RobotSpec."""
+        seed = base or cls()
+        return seed.model_copy(
+            update={
+                "control_mode": spec.control_mode,
+                "action_dim": spec.action_dim,
+                "gripper_open_cmd": spec.gripper_open_val,
+                "gripper_indices": list(spec.gripper_indices),
+                "retreat_action_scale": spec.retreat_action_scale,
+                "reanchor_p_gain": spec.reanchor_p_gain,
+                "ori_p_gain": spec.ori_p_gain,
+                "ori_action_clip": spec.ori_action_clip,
+            }
+        )
+
+
+_MULTI_ANCHOR_OFFSETS: tuple[tuple[float, float, float], ...] = (
+    (0.05, -0.03, 0.015),
+    (-0.05, 0.035, 0.015),
+    (0.0, -0.055, 0.025),
+    (0.04, 0.045, 0.02),
+)
 
 
 class RecoveryFSM:
-    """Executes safe open-gripper lift, home-pose re-anchoring, prompt refinement, and safe aborts.
+    """Executes safe open-gripper retreat, multi-anchor/spatial pre-grasp recovery, prompt hygiene.
 
-    Two-stage recovery maneuver:
-      1. Fixed vertical +Z clearance lift with open gripper to avoid tabletop collisions.
-      2. Closed-loop proportional Home-Pose Re-anchoring returning the end-effector to its
-         in-distribution step-0 overhead ready pose before flushing VLA action chunks.
+    Supports multiple robot control spaces cleanly via ``config.control_mode``:
+      - ``DELTA_EEF_OSC``: Stage 1 +Z lift -> Stage 2 proportional XYZ + exact SO(3) 6-DoF
+        re-anchoring to home, offset multi-anchor, or VLM-grounded visual-servo pre-grasp waypoint
+      - ``ABS_EEF_POSE``: Stage 1 absolute +Z lift -> Stage 2 interpolated absolute target pose
+      - ``JOINT_POS`` / ``JOINT_DELTA``: open all grippers -> smooth bounded-velocity return to
+        recorded ``home_qpos`` (compatible with ACT, ALOHA 14-DoF bimanual, and ROS2 joint control)
     """
 
     def __init__(self, config: RecoveryConfig | None = None) -> None:
@@ -75,15 +124,32 @@ class RecoveryFSM:
         self.active_instruction: str = ""
         self.home_ee_pos: np.ndarray | None = None
         self.home_ee_ori: np.ndarray | None = None
+        self.home_qpos: np.ndarray | None = None
+        self._target_ee_pos: np.ndarray | None = None
         self._recovery_actions: deque[list[float]] = deque()
         self._reanchor_remaining: int = 0
         self.should_flush_policy: bool = False
+
+    def _resolved_gripper_indices(self) -> set[int]:
+        n = self.config.action_dim
+        resolved: set[int] = set()
+        for idx in self.config.gripper_indices:
+            pos = idx if idx >= 0 else n + idx
+            if 0 <= pos < n:
+                resolved.add(pos)
+        return resolved
+
+    def _apply_open_grippers(self, action: list[float]) -> list[float]:
+        for g_idx in self._resolved_gripper_indices():
+            action[g_idx] = self.config.gripper_open_cmd
+        return action
 
     def reset(
         self,
         instruction: str,
         home_ee_pos: tuple[float, float, float] | None = None,
         home_ee_ori: tuple[float, float, float] | None = None,
+        home_qpos: list[float] | None = None,
     ) -> None:
         self.state = FSMState.NORMAL
         self.retries_used = 0
@@ -94,9 +160,120 @@ class RecoveryFSM:
         self.home_ee_ori = (
             np.array(home_ee_ori, dtype=np.float64) if home_ee_ori is not None else None
         )
+        self.home_qpos = np.array(home_qpos, dtype=np.float64) if home_qpos else None
+        self._target_ee_pos = self.home_ee_pos.copy() if self.home_ee_pos is not None else None
         self._recovery_actions.clear()
         self._reanchor_remaining = 0
         self.should_flush_policy = False
+
+    def _clamp_offset(self, offset_xyz: tuple[float, float, float]) -> np.ndarray:
+        lim = self.config.max_spatial_offset
+        return np.clip(np.asarray(offset_xyz, dtype=np.float64), -lim, lim)
+
+    def _bbox_to_offset(self, bbox_norm: list[float]) -> np.ndarray | None:
+        """Map normalized overview target bbox/point into bounded tabletop XY offset."""
+        if len(bbox_norm) == 4:
+            ymin, xmin, ymax, xmax = (float(v) for v in bbox_norm)
+            cx = 0.5 * (xmin + xmax)
+            cy = 0.5 * (ymin + ymax)
+        elif len(bbox_norm) == 2:
+            cx, cy = float(bbox_norm[0]), float(bbox_norm[1])
+        else:
+            return None
+        cx = float(np.clip(cx, 0.0, 1.0))
+        cy = float(np.clip(cy, 0.0, 1.0))
+        span_x, span_y = self.config.bbox_workspace_span_xy
+        # Overview camera: image +x maps to lateral Y, image +y maps toward robot base (-X)
+        dx = (0.5 - cy) * span_x
+        dy = (0.5 - cx) * span_y
+        return self._clamp_offset((dx, dy, 0.02))
+
+    def _resolve_target_ee_pos(
+        self, diagnosis: VLMDiagnosis, obs: Observation
+    ) -> np.ndarray | None:
+        """Select the spatial re-anchor / pre-grasp waypoint for this recovery attempt."""
+        curr = np.asarray(obs.ee_pos, dtype=np.float64)
+        base = self.home_ee_pos.copy() if self.home_ee_pos is not None else curr.copy()
+        prim = diagnosis.recovery_primitive
+
+        # 1. Long-horizon local stage recovery: lift locally without sweeping across placed items
+        if prim == RecoveryPrimitive.RE_PROMPT and diagnosis.completed_subgoals:
+            local_target = curr.copy()
+            local_target[2] = max(
+                float(curr[2] + self.config.pregrasp_hover_clearance),
+                float(base[2]),
+            )
+            if diagnosis.spatial_offset_xyz is not None:
+                local_target += self._clamp_offset(diagnosis.spatial_offset_xyz)
+            return local_target
+
+        # 2. Grounded visual-servo pre-grasp waypoint (from VLM offset or 2D bbox)
+        if prim == RecoveryPrimitive.VISUAL_SERVO_PREGRASP:
+            if diagnosis.spatial_offset_xyz is not None:
+                offset = self._clamp_offset(diagnosis.spatial_offset_xyz)
+            elif diagnosis.target_bbox_norm is not None:
+                offset = self._bbox_to_offset(diagnosis.target_bbox_norm)
+                if offset is None:
+                    offset = np.asarray(
+                        _MULTI_ANCHOR_OFFSETS[(self.retries_used - 1) % len(_MULTI_ANCHOR_OFFSETS)],
+                        dtype=np.float64,
+                    )
+            else:
+                offset = np.asarray(
+                    _MULTI_ANCHOR_OFFSETS[(self.retries_used - 1) % len(_MULTI_ANCHOR_OFFSETS)],
+                    dtype=np.float64,
+                )
+            target = base + offset
+            min_z = max(float(base[2]), float(curr[2] + self.config.pregrasp_hover_clearance))
+            target[2] = float(
+                np.clip(target[2], min_z, float(base[2]) + self.config.max_spatial_offset)
+            )
+            return target
+
+        # 3. MICRO_OFFSET_RETRY: persistent offset added to re-anchor waypoint (not cancelled!)
+        if prim == RecoveryPrimitive.MICRO_OFFSET_RETRY:
+            if diagnosis.spatial_offset_xyz is not None:
+                offset = self._clamp_offset(diagnosis.spatial_offset_xyz)
+            else:
+                offset = np.asarray(
+                    _MULTI_ANCHOR_OFFSETS[(self.retries_used - 1) % len(_MULTI_ANCHOR_OFFSETS)],
+                    dtype=np.float64,
+                )
+            return base + offset
+
+        # 4. RETREAT_AND_RETRY / RE_PROMPT: exact home on retry #1, multi-anchor offset on retry >=2
+        if diagnosis.spatial_offset_xyz is not None:
+            return base + self._clamp_offset(diagnosis.spatial_offset_xyz)
+        if self.config.enable_multi_anchor_escalation and self.retries_used >= 2:
+            offset = np.asarray(
+                _MULTI_ANCHOR_OFFSETS[(self.retries_used - 2) % len(_MULTI_ANCHOR_OFFSETS)],
+                dtype=np.float64,
+            )
+            return base + offset
+        return self.home_ee_pos.copy() if self.home_ee_pos is not None else None
+
+    def _compute_reanchor_budget(self, obs: Observation) -> int:
+        base_steps = self.config.reanchor_steps
+        if base_steps <= 0:
+            return 0
+        if not self.config.adaptive_reanchor:
+            return base_steps
+
+        if self.config.control_mode in (ControlMode.JOINT_POS, ControlMode.JOINT_DELTA):
+            if self.home_qpos is not None and obs.qpos is not None:
+                n = min(len(self.home_qpos), len(obs.qpos))
+                max_err = float(np.max(np.abs(self.home_qpos[:n] - np.asarray(obs.qpos[:n]))))
+                needed = math.ceil(max_err / max(self.config.joint_step_limit, 1e-4)) + 2
+                return min(self.config.max_reanchor_steps, max(base_steps, needed))
+            return base_steps
+
+        target = self._target_ee_pos if self._target_ee_pos is not None else self.home_ee_pos
+        if target is not None:
+            dist = float(np.linalg.norm(target - np.asarray(obs.ee_pos, dtype=np.float64)))
+            # Extra steps when arm drifted far (e.g. >25cm toward side basket)
+            extra = int(dist / 0.03)
+            return min(self.config.max_reanchor_steps, max(base_steps, extra + 4))
+        return base_steps
 
     def handle_diagnosis(self, diagnosis: VLMDiagnosis, obs: Observation) -> FSMState:
         """Transition state machine based on VLM diagnosis and queue scripted recovery actions."""
@@ -125,96 +302,232 @@ class RecoveryFSM:
 
         self.retries_used += 1
         self.should_flush_policy = self.config.flush_action_chunk_on_recovery
-        if diagnosis.refined_prompt:
+        # Guard: only switch to a standalone sub_goal_prompt (never a pronoun-dependent fragment
+        # like "place it on the plate" that fails after open-gripper retreat releases held items!)
+        valid_subgoal = (
+            bool(diagnosis.completed_subgoals)
+            and bool(diagnosis.sub_goal_prompt)
+            and not any(
+                diagnosis.sub_goal_prompt.strip().lower().startswith(p)
+                for p in ("place it ", "put it ", "drop it ", "move it ", "set it ")
+            )
+        )
+        if valid_subgoal and diagnosis.sub_goal_prompt:
+            self.active_instruction = diagnosis.sub_goal_prompt
+        elif diagnosis.refined_prompt:
             self.active_instruction = diagnosis.refined_prompt
 
         self._recovery_actions.clear()
         self._reanchor_remaining = 0
-        if diagnosis.recovery_primitive in (
+        if diagnosis.recovery_primitive not in (
             RecoveryPrimitive.RETREAT_AND_RETRY,
             RecoveryPrimitive.RE_PROMPT,
             RecoveryPrimitive.MICRO_OFFSET_RETRY,
+            RecoveryPrimitive.VISUAL_SERVO_PREGRASP,
         ):
-            scale = self.config.retreat_action_scale
-            dz_cmd = min(
-                scale,
-                max(scale * 0.75, self.config.retreat_height_delta / self.config.retreat_steps),
-            )
-            for _ in range(self.config.retreat_steps):
-                # Stage 1: Open gripper and lift end-effector along +Z to clear obstacles safely
-                step_action = [0.0] * self.config.action_dim
-                step_action[2] = dz_cmd
-                step_action[-1] = self.config.gripper_open_cmd
-                self._recovery_actions.append(step_action)
-            if diagnosis.recovery_primitive == RecoveryPrimitive.MICRO_OFFSET_RETRY:
-                nudge = [0.0] * self.config.action_dim
-                nudge[0] = scale * 0.4
-                nudge[1] = -scale * 0.4
-                nudge[-1] = self.config.gripper_open_cmd
-                self._recovery_actions.append(nudge)
-            # Stage 2: Closed-loop proportional re-anchoring back to step-0 home pose
-            if self.home_ee_pos is not None:
-                self._reanchor_remaining = self.config.reanchor_steps
-            self.state = FSMState.RECOVERING
-        else:
             self.state = FSMState.NORMAL
+            return self.state
 
+        self._target_ee_pos = self._resolve_target_ee_pos(diagnosis, obs)
+
+        mode = self.config.control_mode
+        if mode in (ControlMode.JOINT_POS, ControlMode.JOINT_DELTA):
+            # Stage 1: brief open-gripper dwell before interpolating back to home_qpos
+            for _ in range(min(2, self.config.retreat_steps)):
+                if mode == ControlMode.JOINT_POS and obs.qpos is not None:
+                    base_act = [float(x) for x in obs.qpos[: self.config.action_dim]]
+                    if len(base_act) < self.config.action_dim:
+                        base_act.extend([0.0] * (self.config.action_dim - len(base_act)))
+                else:
+                    base_act = [0.0] * self.config.action_dim
+                self._recovery_actions.append(self._apply_open_grippers(base_act))
+            if self.home_qpos is not None:
+                self._reanchor_remaining = self._compute_reanchor_budget(obs)
+            self.state = FSMState.RECOVERING
+            return self.state
+
+        if mode == ControlMode.ABS_EEF_POSE:
+            curr = np.asarray(obs.ee_pos, dtype=np.float64)
+            curr_ori = np.asarray(obs.ee_ori or (0.0, 0.0, 0.0), dtype=np.float64)
+            for i in range(1, self.config.retreat_steps + 1):
+                frac = i / float(self.config.retreat_steps)
+                target_z = float(curr[2] + self.config.retreat_height_delta * frac)
+                act = [0.0] * self.config.action_dim
+                act[0], act[1], act[2] = float(curr[0]), float(curr[1]), target_z
+                if self.config.action_dim >= 7:
+                    act[3], act[4], act[5] = (
+                        float(curr_ori[0]),
+                        float(curr_ori[1]),
+                        float(curr_ori[2]),
+                    )
+                self._recovery_actions.append(self._apply_open_grippers(act))
+            if self._target_ee_pos is not None:
+                self._reanchor_remaining = self._compute_reanchor_budget(obs)
+            self.state = FSMState.RECOVERING
+            return self.state
+
+        # Default: DELTA_EEF_OSC
+        scale = self.config.retreat_action_scale
+        dz_cmd = min(
+            scale,
+            max(scale * 0.75, self.config.retreat_height_delta / self.config.retreat_steps),
+        )
+        n_lift = (
+            min(4, self.config.retreat_steps)
+            if diagnosis.recovery_primitive == RecoveryPrimitive.VISUAL_SERVO_PREGRASP
+            else self.config.retreat_steps
+        )
+        for _ in range(n_lift):
+            step_action = [0.0] * self.config.action_dim
+            if self.config.action_dim >= 3:
+                step_action[2] = dz_cmd
+            self._recovery_actions.append(self._apply_open_grippers(step_action))
+        if self._target_ee_pos is not None:
+            self._reanchor_remaining = self._compute_reanchor_budget(obs)
+        self.state = FSMState.RECOVERING
         return self.state
 
     def pop_recovery_action(self, obs: Observation | None = None) -> list[float] | None:
-        """Return next recovery action (fixed lift -> proportional home re-anchor -> NORMAL)."""
+        """Return next recovery action (retreat -> control-space home re-anchor -> NORMAL)."""
         if self.state != FSMState.RECOVERING:
             return None
 
         if self._recovery_actions:
             action = self._recovery_actions.popleft()
-            if not self._recovery_actions and (
-                self._reanchor_remaining <= 0 or obs is None or self.home_ee_pos is None
-            ):
+            has_reanchor = (
+                self._reanchor_remaining > 0
+                and obs is not None
+                and (
+                    self.home_qpos is not None
+                    if self.config.control_mode in (ControlMode.JOINT_POS, ControlMode.JOINT_DELTA)
+                    else (self._target_ee_pos is not None or self.home_ee_pos is not None)
+                )
+            )
+            if not self._recovery_actions and not has_reanchor:
                 self.state = FSMState.NORMAL
             return action
 
-        if self._reanchor_remaining > 0 and obs is not None and self.home_ee_pos is not None:
-            curr = np.array(obs.ee_pos, dtype=np.float64)
-            err = self.home_ee_pos - curr
-            dist = float(np.linalg.norm(err))
-            self._reanchor_remaining -= 1
-            if dist <= self.config.reanchor_tolerance:
-                self._reanchor_remaining = 0
-                self.state = FSMState.NORMAL
-                hold = [0.0] * self.config.action_dim
-                hold[-1] = self.config.gripper_open_cmd
-                return hold
+        if self._reanchor_remaining <= 0 or obs is None:
+            self.state = FSMState.NORMAL
+            return None
 
-            scale = self.config.retreat_action_scale
-            cmd_xyz = np.clip(err * self.config.reanchor_p_gain, -scale, scale)
-            action = [0.0] * self.config.action_dim
-            action[0] = float(cmd_xyz[0])
-            action[1] = float(cmd_xyz[1])
-            action[2] = float(cmd_xyz[2])
+        mode = self.config.control_mode
+        if mode in (ControlMode.JOINT_POS, ControlMode.JOINT_DELTA):
+            return self._pop_joint_reanchor(obs)
+        if mode == ControlMode.ABS_EEF_POSE:
+            return self._pop_abs_eef_reanchor(obs)
+        return self._pop_delta_osc_reanchor(obs)
 
-            # Exact SO(3) 6-DoF orientation re-anchoring on 7-DoF arms
+    def _pop_joint_reanchor(self, obs: Observation) -> list[float] | None:
+        if self.home_qpos is None or obs.qpos is None:
+            self._reanchor_remaining = 0
+            self.state = FSMState.NORMAL
+            return None
+
+        n = min(self.config.action_dim, len(self.home_qpos), len(obs.qpos))
+        curr_q = np.asarray(obs.qpos[:n], dtype=np.float64)
+        home_q = self.home_qpos[:n]
+        err = home_q - curr_q
+        gripper_idxs = self._resolved_gripper_indices()
+        arm_mask = np.array([i not in gripper_idxs for i in range(n)], dtype=bool)
+        max_arm_err = float(np.max(np.abs(err[arm_mask]))) if np.any(arm_mask) else 0.0
+
+        self._reanchor_remaining -= 1
+        step_delta = np.clip(err, -self.config.joint_step_limit, self.config.joint_step_limit)
+        action = [0.0] * self.config.action_dim
+        if self.config.control_mode == ControlMode.JOINT_POS:
+            next_q = curr_q + step_delta
+            for i in range(n):
+                action[i] = float(next_q[i])
+        else:
+            for i in range(n):
+                action[i] = float(step_delta[i])
+        self._apply_open_grippers(action)
+
+        if max_arm_err <= self.config.joint_tolerance or self._reanchor_remaining <= 0:
+            self._reanchor_remaining = 0
+            self.state = FSMState.NORMAL
+        return action
+
+    def _pop_abs_eef_reanchor(self, obs: Observation) -> list[float] | None:
+        target_ee = self._target_ee_pos if self._target_ee_pos is not None else self.home_ee_pos
+        if target_ee is None:
+            self._reanchor_remaining = 0
+            self.state = FSMState.NORMAL
+            return None
+
+        curr = np.asarray(obs.ee_pos, dtype=np.float64)
+        err = target_ee - curr
+        dist = float(np.linalg.norm(err))
+        self._reanchor_remaining -= 1
+
+        step_xyz = np.clip(err, -self.config.retreat_action_scale, self.config.retreat_action_scale)
+        target = curr + step_xyz
+        action = [0.0] * self.config.action_dim
+        action[0], action[1], action[2] = float(target[0]), float(target[1]), float(target[2])
+        if self.config.action_dim >= 7 and self.home_ee_ori is not None:
+            action[3] = float(self.home_ee_ori[0])
+            action[4] = float(self.home_ee_ori[1])
+            action[5] = float(self.home_ee_ori[2])
+        self._apply_open_grippers(action)
+
+        if dist <= self.config.reanchor_tolerance or self._reanchor_remaining <= 0:
+            self._reanchor_remaining = 0
+            self.state = FSMState.NORMAL
+        return action
+
+    def _pop_delta_osc_reanchor(self, obs: Observation) -> list[float] | None:
+        target_ee = self._target_ee_pos if self._target_ee_pos is not None else self.home_ee_pos
+        if target_ee is None:
+            self._reanchor_remaining = 0
+            self.state = FSMState.NORMAL
+            return None
+
+        curr = np.array(obs.ee_pos, dtype=np.float64)
+        err = target_ee - curr
+        dist = float(np.linalg.norm(err))
+        self._reanchor_remaining -= 1
+        if dist <= self.config.reanchor_tolerance:
+            self._reanchor_remaining = 0
+            self.state = FSMState.NORMAL
+            hold = [0.0] * self.config.action_dim
+            return self._apply_open_grippers(hold)
+
+        scale = self.config.retreat_action_scale
+        cmd_xyz = np.clip(err * self.config.reanchor_p_gain, -scale, scale)
+        action = [0.0] * self.config.action_dim
+        action[0] = float(cmd_xyz[0])
+        action[1] = float(cmd_xyz[1])
+        action[2] = float(cmd_xyz[2])
+
+        # Exact SO(3) 6-DoF orientation re-anchoring on >=7-DoF arms
+        curr_ori_arr: np.ndarray | None = None
+        if obs.ee_ori is not None:
+            curr_ori_arr = np.asarray(obs.ee_ori, dtype=np.float64)
+        else:
             raw_state = obs.metadata.get("state")
-            if (
-                self.config.action_dim >= 7
-                and self.home_ee_ori is not None
-                and isinstance(raw_state, list)
-                and len(raw_state) >= 6
-            ):
-                curr_ori = np.array(raw_state[3:6], dtype=np.float64)
-                ori_err = so3_rotation_error(self.home_ee_ori, curr_ori)
-                cmd_ori = np.clip(ori_err * 2.5, -0.5, 0.5)
-                action[3] = float(cmd_ori[0])
-                action[4] = float(cmd_ori[1])
-                action[5] = float(cmd_ori[2])
+            if isinstance(raw_state, list) and len(raw_state) >= 6:
+                curr_ori_arr = np.array(raw_state[3:6], dtype=np.float64)
 
-            action[-1] = self.config.gripper_open_cmd
-            if self._reanchor_remaining <= 0:
-                self.state = FSMState.NORMAL
-            return action
+        if (
+            self.config.action_dim >= 7
+            and self.home_ee_ori is not None
+            and curr_ori_arr is not None
+        ):
+            ori_err = so3_rotation_error(self.home_ee_ori, curr_ori_arr)
+            cmd_ori = np.clip(
+                ori_err * self.config.ori_p_gain,
+                -self.config.ori_action_clip,
+                self.config.ori_action_clip,
+            )
+            action[3] = float(cmd_ori[0])
+            action[4] = float(cmd_ori[1])
+            action[5] = float(cmd_ori[2])
 
-        self.state = FSMState.NORMAL
-        return None
+        self._apply_open_grippers(action)
+        if self._reanchor_remaining <= 0:
+            self.state = FSMState.NORMAL
+        return action
 
     def consume_flush_flag(self) -> bool:
         flag = self.should_flush_policy

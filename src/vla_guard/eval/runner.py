@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections import Counter, deque
 from pathlib import Path
+from typing import Any
 
 from vla_guard.eval.failure_analyzer import PassiveFailureAnalyzer
 from vla_guard.eval.recorder import EpisodeGifRecorder
+from vla_guard.guard.perception_gate import PerceptionGate, PerceptionGateConfig
+from vla_guard.guard.prompt_guard import (
+    needs_instruction_grounding,
+    sanitize_noisy_instruction,
+)
 from vla_guard.guard.recovery_fsm import RecoveryConfig, RecoveryFSM
 from vla_guard.guard.vlm_reasoner import BaseVLMReasoner, RuleBasedMockReasoner
 from vla_guard.guard.watchdog import KinematicWatchdog, WatchdogConfig
@@ -20,8 +27,12 @@ from vla_guard.schemas import (
     FSMState,
     ModeMetrics,
     PerturbationConfig,
+    RecoveryAttemptRecord,
     RecoveryPrimitive,
+    RunManifest,
     VLMDiagnosis,
+    WatchdogAlert,
+    WatchdogTrigger,
 )
 
 
@@ -66,22 +77,56 @@ class EvaluationRunner:
         reasoner: BaseVLMReasoner | None = None,
         watchdog_config: WatchdogConfig | None = None,
         recovery_config: RecoveryConfig | None = None,
+        perception_config: PerceptionGateConfig | None = None,
+        enable_pre_prompt_sanitizer: bool = False,
+        enable_vlm_instruction_grounding: bool = True,
         max_steps: int = 120,
     ) -> None:
         self.env = env or MockManipulationEnv(max_steps=max_steps)
         self.policy: BasePolicy = policy or MockVLAPolicy()
         self.reasoner = reasoner or RuleBasedMockReasoner()
-        self.watchdog_config = watchdog_config or WatchdogConfig()
-        base_rec = recovery_config or RecoveryConfig()
-        self.recovery_config = base_rec.model_copy(
-            update={
-                "action_dim": self.env.action_dim,
-                "gripper_open_cmd": self.env.gripper_open_cmd,
-                "retreat_action_scale": self.env.retreat_action_scale,
-                "reanchor_p_gain": self.env.reanchor_p_gain,
-            }
-        )
+        spec = self.env.robot_spec
+        base_wd = watchdog_config or WatchdogConfig()
+        if "control_hz" not in base_wd.model_fields_set:
+            base_wd = base_wd.model_copy(update={"control_hz": spec.control_hz})
+        self.watchdog_config = base_wd
+        self.recovery_config = RecoveryConfig.from_robot_spec(spec, base=recovery_config)
+        self.perception_config = perception_config or PerceptionGateConfig()
+        self.enable_pre_prompt_sanitizer = enable_pre_prompt_sanitizer
+        self.enable_vlm_instruction_grounding = enable_vlm_instruction_grounding
         self.max_steps = max_steps
+
+    def build_manifest(
+        self,
+        experiment_name: str,
+        extra: dict[str, Any] | None = None,
+    ) -> RunManifest:
+        """Create a self-describing RunManifest reflecting env, policy, and VLM metadata."""
+        spec = self.env.robot_spec
+        env_backend = str(getattr(self.env, "backend_name", "unknown"))
+        suite = str(getattr(self.env, "suite_name", ""))
+        policy_type = str(getattr(self.policy, "policy_type", type(self.policy).__name__))
+        model_id = str(
+            getattr(self.policy, "model_id", "")
+            or getattr(self.policy, "model_name", "")
+            or policy_type
+        )
+        vlm_provider = type(self.reasoner).__name__
+        vlm_model = str(getattr(self.reasoner, "model_name", vlm_provider))
+        return RunManifest(
+            experiment_name=experiment_name,
+            env_backend=env_backend,
+            suite=suite,
+            policy_type=policy_type,
+            model_id=model_id,
+            vlm_provider=vlm_provider,
+            vlm_model=vlm_model,
+            control_mode=spec.control_mode.value,
+            action_dim=spec.action_dim,
+            arm_count=spec.arm_count,
+            is_simulated_3d=env_backend not in ("", "mock"),
+            extra=dict(extra or {}),
+        )
 
     def run_episode(
         self,
@@ -92,7 +137,11 @@ class EvaluationRunner:
         guard_mode: str = "full_vla_guard",
         recorder: EpisodeGifRecorder | None = None,
     ) -> EpisodeSummary:
-        perturber = PerturbationPipeline(perturbation_cfg, seed=seed)
+        perturber = PerturbationPipeline(
+            perturbation_cfg,
+            seed=seed,
+            robot_spec=self.env.robot_spec,
+        )
         perturber.reset(seed=seed)
 
         watchdog = KinematicWatchdog(self.watchdog_config, max_steps=self.max_steps)
@@ -102,30 +151,64 @@ class EvaluationRunner:
         passive.reset(max_steps=self.max_steps)
 
         fsm = RecoveryFSM(self.recovery_config)
+        perception_gate = PerceptionGate(
+            config=self.perception_config,
+            robot_spec=self.env.robot_spec,
+        )
+        perception_gate.reset()
         self.policy.reset()
 
         obs = self.env.reset(task=task, seed=seed)
         resolved_instruction = obs.instruction or task
         initial_prompt = perturber.perturb_prompt(resolved_instruction)
-        raw_state = obs.metadata.get("state")
-        home_ori = (
-            (float(raw_state[3]), float(raw_state[4]), float(raw_state[5]))
-            if isinstance(raw_state, list) and len(raw_state) >= 6
-            else None
+        vlm_latencies: list[float] = []
+        vlm_calls = 0
+        had_failure_event = False
+        if guard_mode == "full_vla_guard":
+            if self.enable_pre_prompt_sanitizer:
+                sanitized, was_noisy = sanitize_noisy_instruction(initial_prompt)
+                if was_noisy:
+                    initial_prompt = sanitized
+            elif self.enable_vlm_instruction_grounding and needs_instruction_grounding(
+                initial_prompt
+            ):
+                grounded, g_lat_ms = self.reasoner.ground_instruction(initial_prompt)
+                vlm_calls += 1
+                if g_lat_ms > 0.0:
+                    vlm_latencies.append(g_lat_ms)
+                if grounded and grounded.lower() != initial_prompt.lower():
+                    initial_prompt = grounded
+                    had_failure_event = True
+        home_ori = obs.ee_ori
+        if home_ori is None:
+            raw_state = obs.metadata.get("state")
+            if isinstance(raw_state, list) and len(raw_state) >= 6:
+                home_ori = (
+                    float(raw_state[3]),
+                    float(raw_state[4]),
+                    float(raw_state[5]),
+                )
+        fsm.reset(
+            instruction=initial_prompt,
+            home_ee_pos=obs.ee_pos,
+            home_ee_ori=home_ori,
+            home_qpos=obs.qpos,
         )
-        fsm.reset(instruction=initial_prompt, home_ee_pos=obs.ee_pos, home_ee_ori=home_ori)
 
         start_frame = obs.rgb_overview
+        if start_frame is None:
+            init_cams = obs.all_images()
+            start_frame = next(iter(init_cams.values()), None)
+        start_frame_clean = False
         frame_ring: deque = deque(maxlen=8)
-        frame_ring.append(obs.rgb_overview)
+        frame_ring.append(start_frame)
 
         policy_latencies: list[float] = []
-        vlm_latencies: list[float] = []
         failure_types: list[FailureType] = []
+        attempt_history: list[RecoveryAttemptRecord] = []
+        last_policy_action: list[float] | None = None
         watchdog_alerts = 0
-        vlm_calls = 0
         recoveries_attempted = 0
-        had_failure_event = False
         success = False
         aborted_safe = False
         banner = "Nominal policy execution"
@@ -135,12 +218,66 @@ class EvaluationRunner:
             if phys_event is not None:
                 banner = f"Injected: {phys_event}"
             perturbed_obs = perturber.perturb_observation(obs)
-            frame_ring.append(perturbed_obs.rgb_overview)
             passive.observe(perturbed_obs)
+
+            # Proactive Perception Health Gate (only active in full_vla_guard)
+            active_obs = perturbed_obs
+            perception_fault_alert: WatchdogAlert | None = None
+            if guard_mode == "full_vla_guard" and self.perception_config.enabled:
+                p_status = perception_gate.inspect(perturbed_obs)
+                active_obs = p_status.restored_obs
+                if p_status.should_hold:
+                    had_failure_event = True
+                    hold_action = perception_gate.build_hold_action(obs)
+                    if recorder is not None:
+                        recorder.add_frame(
+                            perturbed_obs.rgb_overview,
+                            step=obs.step,
+                            status="HOLD",
+                            banner=f"PerceptionGate HOLD ({p_status.reason})",
+                        )
+                    obs, done, info = self.env.step(hold_action)
+                    last_policy_action = None
+                    if bool(info.get("success", False)):
+                        success = True
+                    if done:
+                        break
+                    continue
+
+                if perception_gate.consume_recovery_edge():
+                    self.policy.flush_chunks()
+                    perturber.flush_latency_buffer()
+                    watchdog.clear_history(current_step=obs.step)
+                    last_policy_action = None
+                    banner = "Perception restored -> resuming VLA"
+
+                if p_status.healthy and not start_frame_clean:
+                    first_clean = active_obs.rgb_overview
+                    if first_clean is None:
+                        clean_cams = active_obs.all_images()
+                        first_clean = next(iter(clean_cams.values()), None)
+                    if first_clean is not None:
+                        start_frame = first_clean
+                        start_frame_clean = True
+
+                if p_status.escalate_fault:
+                    perception_fault_alert = WatchdogAlert(
+                        step=obs.step,
+                        trigger=WatchdogTrigger.PERCEPTION_FAULT,
+                        score=1.0,
+                        details=(
+                            f"Persistent camera fault ({p_status.reason}) exceeded "
+                            f"{self.perception_config.max_hold_steps} hold steps."
+                        ),
+                    )
+
+            frame_ring.append(active_obs.rgb_overview)
 
             frame_status = fsm.state.value
             if guard_mode in ("naive_retry", "full_vla_guard") and fsm.state == FSMState.NORMAL:
-                alert = watchdog.update(perturbed_obs)
+                alert = perception_fault_alert or watchdog.update(
+                    active_obs, last_action=last_policy_action
+                )
                 if alert is not None:
                     watchdog_alerts += 1
                     had_failure_event = True
@@ -159,18 +296,36 @@ class EvaluationRunner:
                     else:
                         vlm_calls += 1
                         pre_frame = frame_ring[0] if frame_ring else start_frame
+                        all_cams = active_obs.all_images()
+                        primary_img = active_obs.rgb_overview
+                        if primary_img is None and all_cams:
+                            primary_img = next(iter(all_cams.values()))
+                        secondary_label = "4. Current Wrist"
+                        secondary_img = active_obs.rgb_wrist
+                        if secondary_img is None:
+                            for cam_name, cam_img in all_cams.items():
+                                if cam_name != "overview" and cam_img is not None:
+                                    secondary_label = f"4. Current {cam_name}"
+                                    secondary_img = cam_img
+                                    break
                         keyframes = [
                             ("1. Start", start_frame),
                             ("2. Pre-Alert", pre_frame),
-                            ("3. Current Overview", perturbed_obs.rgb_overview),
-                            ("4. Current Wrist", perturbed_obs.rgb_wrist),
+                            ("3. Current Overview", primary_img),
+                            (secondary_label, secondary_img),
                         ]
-                        diagnosis = self.reasoner.diagnose(
-                            instruction=fsm.active_instruction,
-                            alert=alert,
-                            keyframes=keyframes,
-                            current_obs=perturbed_obs,
-                        )
+                        diag_kwargs: dict[str, Any] = {
+                            "instruction": fsm.active_instruction,
+                            "alert": alert,
+                            "keyframes": keyframes,
+                            "current_obs": active_obs,
+                        }
+                        sig_params = inspect.signature(self.reasoner.diagnose).parameters
+                        if "attempt_history" in sig_params or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                        ):
+                            diag_kwargs["attempt_history"] = attempt_history or None
+                        diagnosis = self.reasoner.diagnose(**diag_kwargs)
                         vlm_latencies.append(diagnosis.latency_ms)
                         banner = (
                             f"VLM: {diagnosis.failure_type.value} -> "
@@ -180,18 +335,34 @@ class EvaluationRunner:
                     if diagnosis.failure_type != FailureType.NONE:
                         failure_types.append(diagnosis.failure_type)
 
-                    new_state = fsm.handle_diagnosis(diagnosis, perturbed_obs)
+                    new_state = fsm.handle_diagnosis(diagnosis, active_obs)
                     if new_state == FSMState.RECOVERING:
                         recoveries_attempted += 1
+                        attempt_history.append(
+                            RecoveryAttemptRecord(
+                                attempt=recoveries_attempted,
+                                step=obs.step,
+                                trigger=alert.trigger.value,
+                                ee_pos=active_obs.ee_pos,
+                                primitive=diagnosis.recovery_primitive.value,
+                                prompt_used=fsm.active_instruction,
+                                spatial_offset_xyz=diagnosis.spatial_offset_xyz,
+                                root_cause=diagnosis.root_cause,
+                            )
+                        )
                         frame_status = "RECOVERING"
+                        last_policy_action = None
                         if fsm.consume_flush_flag():
                             self.policy.flush_chunks()
                             perturber.flush_latency_buffer()
                     elif new_state == FSMState.ABORTED_SAFE:
                         aborted_safe = True
+                        estop = getattr(self.env, "emergency_stop", None)
+                        if callable(estop):
+                            estop()
                         if recorder is not None:
                             recorder.add_frame(
-                                perturbed_obs.rgb_overview,
+                                active_obs.rgb_overview,
                                 step=obs.step,
                                 status="ABORTED_SAFE",
                                 banner="Safe abort triggered",
@@ -200,26 +371,28 @@ class EvaluationRunner:
 
             if recorder is not None:
                 recorder.add_frame(
-                    perturbed_obs.rgb_overview,
+                    active_obs.rgb_overview,
                     step=obs.step,
                     status=frame_status,
                     banner=banner,
                 )
 
             if fsm.state == FSMState.RECOVERING:
-                recovery_action = fsm.pop_recovery_action(perturbed_obs)
+                recovery_action = fsm.pop_recovery_action(active_obs)
                 assert recovery_action is not None
                 action = recovery_action
+                last_policy_action = None
                 if fsm.state == FSMState.NORMAL:
                     self.policy.flush_chunks()
                     perturber.flush_latency_buffer()
                     watchdog.clear_history(current_step=obs.step)
                     banner = "Re-anchored -> resuming VLA"
             else:
-                raw_action, lat_ms = self.policy.act(perturbed_obs, fsm.active_instruction)
+                raw_action, lat_ms = self.policy.act(active_obs, fsm.active_instruction)
                 if lat_ms > 0.0:
                     policy_latencies.append(lat_ms)
                 action = perturber.perturb_action(raw_action)
+                last_policy_action = list(action)
 
             obs, done, info = self.env.step(action)
             if bool(info.get("success", False)):
@@ -236,6 +409,11 @@ class EvaluationRunner:
 
         mean_policy_ms = sum(policy_latencies) / len(policy_latencies) if policy_latencies else 0.0
         passive_mode = passive.classify(success=success, perturbation_events=perturber.events)
+        policy_label = str(
+            getattr(self.policy, "model_id", "")
+            or getattr(self.policy, "model_name", "")
+            or getattr(self.policy, "policy_type", "")
+        )
         return EpisodeSummary(
             episode_id=episode_id,
             task=resolved_instruction,
@@ -253,6 +431,11 @@ class EvaluationRunner:
             perturbation_events=list(perturber.events),
             mean_policy_latency_ms=round(mean_policy_ms, 3),
             total_vlm_latency_ms=round(sum(vlm_latencies), 2),
+            env_backend=str(getattr(self.env, "backend_name", "")),
+            suite=str(getattr(self.env, "suite_name", "")),
+            policy_name=policy_label,
+            vlm_model=str(getattr(self.reasoner, "model_name", "")),
+            seed=seed,
         )
 
     def run_ablation_suite(
@@ -262,6 +445,7 @@ class EvaluationRunner:
         num_episodes_per_mode: int = 12,
         seed: int = 42,
         output_dir: Path | None = None,
+        experiment_name: str | None = None,
     ) -> list[ModeMetrics]:
         """Run the 4 standard ablation modes and optionally write JSONL telemetry."""
         clean_cfg = PerturbationConfig(enabled=False)
@@ -298,5 +482,10 @@ class EvaluationRunner:
                     f.write(ep.model_dump_json() + "\n")
             with (output_dir / "summary.json").open("w", encoding="utf-8") as f:
                 json.dump([r.model_dump() for r in results], f, indent=2)
+            manifest = self.build_manifest(experiment_name or output_dir.name)
+            (output_dir / "run_manifest.json").write_text(
+                manifest.model_dump_json(indent=2),
+                encoding="utf-8",
+            )
 
         return results

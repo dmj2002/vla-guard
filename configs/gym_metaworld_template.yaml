@@ -1,0 +1,45 @@
+# Generic Gymnasium / MetaWorld / Robohive Evaluation Template
+# Works with any standard gymnasium.make(env_id) environment (zero custom wrapper needed!).
+# Example with external HTTP policy (OpenPI / Octo / custom Docker server):
+#   `uv run vla-guard eval --config configs/gym_metaworld_template.yaml --guard-mode full_vla_guard`
+
+experiment_name: gym_generic_template
+seed: 42
+backend: gym
+suite: gymnasium
+camera_resolution: 256
+control_mode: delta_eef_osc
+control_hz: 20.0
+max_steps: 150
+num_episodes: 3
+output_dir: outputs/gym_generic_template
+guard_config: configs/recovery_fsm.yaml
+
+# Any Gymnasium task ID (replace with e.g. FetchPickAndPlace-v3 or MetaWorld env ID)
+tasks:
+  - Pendulum-v1
+
+# Policy options: mock_vla | lerobot | smolvla | openvla | external_http | openpi
+policy: mock_vla
+# Example external OpenPI / Docker policy bridge:
+# policy: external_http
+# policy_kwargs:
+#   base_url: http://127.0.0.1:8001
+#   predict_path: /act
+#   payload_format: openpi_json
+#   action_dim: 7
+
+perturbation:
+  enabled: true
+  visual:
+    enabled: true
+    brightness_delta: -0.5
+    gaussian_noise_std: 8.0
+  control:
+    enabled: true
+    action_delay_steps: 2
+    action_noise_std: 0.05
+  prompt:
+    enabled: true
+    paraphrase_style: distractor_clauses
+    domain: generic

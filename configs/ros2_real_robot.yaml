@@ -1,0 +1,65 @@
+# ROS2 Sim-to-Real Bridge Configuration Template (Single-Arm or Bimanual Joint/OSC Control)
+# Requires ROS2 Jazzy/Humble (`rclpy`, `sensor_msgs`, `geometry_msgs`, `std_msgs`) in environment.
+# Safe-abort (FSMState.ABORTED_SAFE) automatically publishes `True` to `estop_topic`!
+
+experiment_name: ros2_real_robot_guard
+seed: 0
+backend: ros2
+suite: real_workcell
+max_steps: 400
+num_episodes: 1
+output_dir: outputs/ros2_real_robot
+guard_config: configs/recovery_fsm.yaml
+
+env_kwargs:
+  sleep_to_rate: true
+  topics:
+    camera_topics:
+      overview: /camera/overview/image_raw
+      wrist: /camera/wrist/image_raw
+    ee_pose_topic: /robot/ee_pose
+    joint_state_topic: /joint_states
+    gripper_state_topic: /robot/gripper_width
+    action_topic: /vla_guard/action_cmd
+    estop_topic: /vla_guard/emergency_stop
+    node_name: vla_guard_ros2_bridge
+  robot_spec:
+    name: real_robot_7dof
+    control_mode: joint_pos
+    control_hz: 20.0
+    action_dim: 7
+    arm_count: 1
+    gripper_indices: [-1]
+    gripper_open_val: 1.0
+    gripper_close_val: 0.0
+    camera_names: [overview, wrist]
+
+# Connect to GPU workstation running `vla-guard serve` or local/offline HuggingFace VLM
+policy: mock_vla
+# policy_url: http://192.168.1.50:8000
+
+watchdog:
+  control_hz: 20.0
+  window_seconds: 1.0
+  cooldown_seconds: 2.0
+  stagnation_min_displacement: 0.012
+  joint_stagnation_min_norm: 0.025
+
+recovery_fsm:
+  max_retries_per_episode: 2
+  joint_step_limit: 0.06
+  joint_tolerance: 0.03
+  abort_on_unrecoverable: true
+
+# Offline air-gapped VLM option (replace with openai_compatible / vllm / ollama if preferred):
+vlm_reasoner:
+  provider: local_hf
+  model: Qwen/Qwen2.5-VL-3B-Instruct
+  load_in_4bit: true
+  prompt_context: "Real physical robot workcell with safety interlock; abort on entanglement or collision."
+
+tasks:
+  - pick up the component and place it in the bin
+
+perturbation:
+  enabled: false

@@ -1,0 +1,80 @@
+# SimplerEnv (Real-to-Sim WidowX 5Hz) + OpenVLA-7B (4-bit) Recovery Evaluation Template
+# Install extras: `uv sync --extra sim-simpler --extra policy-openvla --extra server`
+# Optional decoupled server:
+#   `uv run vla-guard serve --policy openvla --model-id openvla/openvla-7b --load-in-4bit --unnorm-key bridge_orig`
+#   `uv run vla-guard stress --config configs/simpler_openvla.yaml --policy-url http://127.0.0.1:8000`
+
+experiment_name: simpler_widowx_openvla_recovery
+seed: 42
+backend: simpler
+suite: simpler_widowx
+control_hz: 5.0
+max_steps: 120
+episodes_per_condition: 5
+output_dir: outputs/simpler_openvla_recovery
+
+policy: openvla
+model_id: openvla/openvla-7b
+device: cuda
+dtype: bfloat16
+policy_kwargs:
+  unnorm_key: bridge_orig
+  load_in_4bit: true
+
+# Frequency-invariant Watchdog windows automatically scale to 5 Hz WidowX control!
+watchdog:
+  control_hz: 5.0
+  window_seconds: 1.6
+  cooldown_seconds: 3.0
+  stagnation_min_displacement: 0.012
+  max_step_timeout_ratio: 0.55
+
+recovery_fsm:
+  max_retries_per_episode: 2
+  retreat_steps: 4
+  reanchor_steps: 8
+  adaptive_reanchor: true
+  max_reanchor_steps: 16
+
+vlm_reasoner:
+  provider: openai_compatible
+  prompt_context: "WidowX 5Hz real-to-sim kitchen sink tabletop environment (SimplerEnv)."
+
+tasks:
+  - widowx_spoon_on_towel
+  - widowx_carrot_on_plate
+  - widowx_stack_cube
+
+conditions:
+  - name: clean_baseline
+    guard_mode: disabled
+    perturbation:
+      enabled: false
+
+  - name: ood_no_guard
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.65
+        gaussian_blur_radius: 1.5
+        active_until_step: 20
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+        domain: kitchen
+
+  - name: full_vla_guard
+    guard_mode: full_vla_guard
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.65
+        gaussian_blur_radius: 1.5
+        active_until_step: 20
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+        domain: kitchen

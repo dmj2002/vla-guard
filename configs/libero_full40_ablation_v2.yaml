@@ -1,0 +1,136 @@
+experiment_name: libero_full40_ablation_v2
+seed: 42
+backend: libero
+camera_resolution: 256
+policy: smolvla
+model_id: lerobot/smolvla_libero
+device: cuda
+dtype: bfloat16
+output_dir: outputs/libero_full40_ablation_v2
+guard_config: configs/recovery_fsm.yaml
+
+# Full 40-task LIBERO ablation (VLA-Guard v2 / Phase B):
+# Identical 40 tasks, seed, and 4D OOD perturbation regime as v1, upgrading `full_vla_guard` with:
+#   1. Proactive PerceptionGate (blackout Hold-in-Place interlock + online exposure restoration)
+#   2. Watchdog early command-vs-displacement tracking residual (ACTION_MISMATCH)
+#   3. Constrained VLM Lexical Guardrail Verifier (zero object-vocabulary drift)
+#   4. Episodic Failure Memory + Grounded Spatial Pre-Grasp (VISUAL_SERVO_PREGRASP / Multi-Anchor)
+#   5. Long-horizon Sub-Goal local stage recovery
+
+suites:
+  - name: libero_spatial
+    label: "LIBERO-Spatial (Relational Pick & Place)"
+    max_steps: 340
+    watchdog:
+      max_step_timeout_ratio: 0.48
+      enable_action_mismatch: true
+      action_mismatch_window: 18
+      action_mismatch_min_cmd_norm: 0.45
+      action_mismatch_max_disp_per_step: 0.0005
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+  - name: libero_object
+    label: "LIBERO-Object (Grocery Pick & Place)"
+    max_steps: 340
+    watchdog:
+      max_step_timeout_ratio: 0.48
+      enable_action_mismatch: true
+      action_mismatch_window: 18
+      action_mismatch_min_cmd_norm: 0.45
+      action_mismatch_max_disp_per_step: 0.0005
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+  - name: libero_goal
+    label: "LIBERO-Goal (Articulated & Multi-Skill)"
+    max_steps: 340
+    watchdog:
+      max_step_timeout_ratio: 0.48
+      enable_action_mismatch: true
+      action_mismatch_window: 18
+      action_mismatch_min_cmd_norm: 0.45
+      action_mismatch_max_disp_per_step: 0.0005
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+  - name: libero_10
+    label: "LIBERO-10 (Long-Horizon Dual-Stage)"
+    max_steps: 640
+    watchdog:
+      max_step_timeout_ratio: 0.52
+      enable_action_mismatch: true
+      action_mismatch_window: 18
+      action_mismatch_min_cmd_norm: 0.45
+      action_mismatch_max_disp_per_step: 0.0005
+    tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+conditions:
+  - name: clean_baseline
+    description: Nominal LIBERO benchmark without perturbation.
+    guard_mode: disabled
+    perturbation:
+      enabled: false
+
+  - name: ood_no_guard
+    description: Transient early camera blackout + control burst (steps 0-55) + distractor prompt (no guard).
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.35
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+
+  - name: naive_retry
+    description: 20Hz Watchdog + blind SO(3) 6-DoF home-pose retreat only (no VLM diagnosis or prompt cleanup).
+    guard_mode: naive_retry
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.35
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+
+  - name: full_vla_guard
+    description: VLA-Guard v2 (PerceptionGate + Action-Residual Watchdog + Episodic VLM + Lexical Guardrail + Grounded Spatial/Sub-Goal Recovery).
+    guard_mode: full_vla_guard
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.35
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses

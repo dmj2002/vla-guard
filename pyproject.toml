@@ -45,6 +45,7 @@ server = [
     "pyzmq>=26.2.0",
     "uvicorn>=0.32.0",
 ]
+# Legacy combined aliases preserved for backwards compatibility
 vla = [
     "torch>=2.4.0",
     "lerobot>=0.3.0",
@@ -52,6 +53,40 @@ vla = [
 sim = [
     "mujoco>=3.2.0,<3.4.0",
     "imageio[ffmpeg]>=2.35.0",
+]
+# Modular per-backend extras
+policy-lerobot = [
+    "torch>=2.4.0",
+    "lerobot>=0.3.0",
+]
+policy-openvla = [
+    "torch>=2.4.0",
+    "transformers>=4.44.0",
+    "accelerate>=0.34.0",
+    "timm>=0.9.10",
+    "bitsandbytes>=0.43.0",
+]
+vlm-local = [
+    "torch>=2.4.0",
+    "transformers>=4.45.0",
+    "accelerate>=0.34.0",
+    "qwen-vl-utils>=0.0.8",
+]
+sim-libero = [
+    "mujoco>=3.2.0,<3.4.0",
+    "robosuite>=1.4.0,<1.5.0",
+    "imageio[ffmpeg]>=2.35.0",
+]
+sim-gym = [
+    "gymnasium>=0.29.1",
+]
+sim-maniskill = [
+    "gymnasium>=0.29.1",
+    "mani-skill>=3.0.0b10",
+]
+sim-simpler = [
+    "gymnasium>=0.29.1",
+    "simpler-env>=0.1.0",
 ]
 dashboard = [
     "pandas>=2.2.0",
@@ -80,6 +115,7 @@ packages = ["src/vla_guard"]
 line-length = 100
 target-version = "py310"
 src = ["src", "tests"]
+extend-exclude = ["third_party"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

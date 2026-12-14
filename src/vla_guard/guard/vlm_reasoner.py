@@ -1,4 +1,4 @@
-"""Slow-path VLM failure reasoner: keyframe grid builder + OpenAI/Qwen-Omni streaming & mock."""
+"""Slow-path VLM failure reasoner: keyframe grid builder + OpenAI/Qwen/vLLM, Local HF, & Mock."""
 
 from __future__ import annotations
 
@@ -10,14 +10,21 @@ import re
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import Any
 
 import httpx
 import numpy as np
 from PIL import Image, ImageDraw
 
+from vla_guard.guard.prompt_guard import (
+    needs_instruction_grounding,
+    sanitize_noisy_instruction,
+    verify_and_project_refined_prompt,
+)
 from vla_guard.schemas import (
     FailureType,
     Observation,
+    RecoveryAttemptRecord,
     RecoveryPrimitive,
     VLMDiagnosis,
     WatchdogAlert,
@@ -25,17 +32,32 @@ from vla_guard.schemas import (
 
 SYSTEM_PROMPT = """You are a robotics execution monitor diagnosing Vision-Language-Action (VLA)
 manipulation failures from a 2x2 labeled keyframe grid (1. Start, 2. Pre-Alert,
-3. Current Overview, 4. Current Wrist) plus kinematic watchdog alerts.
+3. Current Primary View, 4. Current Secondary/Wrist View) plus kinematic watchdog alerts
+and any prior failed recovery attempts in this episode.
 
 Guidelines:
 - If the task instruction contains noisy prefixes, distractor clauses, or verbose phrasing
-  (e.g. "Hey robot...", "even though...", "right away"), choose "RE_PROMPT" and output the concise
-  core manipulation command in "refined_prompt" (e.g. "pick up the black bowl between the plate
-  and the ramekin and place it on the plate").
-- If the gripper missed the object, stalled, collided, or dropped the object mid-lift while the
-  object is still reachable on the table, choose "RETREAT_AND_RETRY" (and also clean
-  "refined_prompt" if the original prompt was noisy).
-- Choose "ABORT_SAFE" ONLY if the object clearly fell off the table or is physically unrecoverable.
+  (e.g. "Hey robot...", "even though...", "right away"), output the cleaned core manipulation
+  command in "refined_prompt".
+- CRITICAL LEXICAL RULE: When producing "refined_prompt" or "sub_goal_prompt", strip ONLY
+  filler prefixes, distractor clauses, and trailing urgency words. Preserve the EXACT target
+  object and goal noun phrases from the input instruction verbatim (do NOT add extra colors,
+  container words such as "bottle"/"can", or synonyms not present in the original command).
+- Choose "RETREAT_AND_RETRY" for a FIRST failure (no prior attempts in this episode) when
+  cleaning a noisy prompt or resetting to the canonical home posture is safest so the VLA
+  restarts inside its nominal training distribution.
+- Choose "VISUAL_SERVO_PREGRASP" or "MICRO_OFFSET_RETRY" when the target object physically
+  shifted/slipped ("SLIP_DROP") OR a previous RETREAT_AND_RETRY already failed in this episode:
+  provide either a bounded 3D "spatial_offset_xyz" ([dx, dy, dz] in meters, each in [-0.12, 0.12])
+  or the target object's normalized location "target_bbox_norm" ([ymin, xmin, ymax, xmax] in
+  [0.0, 1.0] on panel 3: Current Primary View) so the robot re-approaches from an improved pose.
+- For multi-object or articulated multi-stage tasks ONLY: if panel 3 clearly shows stage 1 is
+  PERMANENTLY completed even after opening the gripper (e.g. first object already resting inside
+  the basket, or drawer already open), list it in "completed_subgoals" and set "sub_goal_prompt"
+  to ONLY the remaining standalone stage (naming the explicit object, NEVER "place it...").
+  NEVER mark "pick up X" as completed because recovery opens the gripper and releases any held item.
+- Choose "ABORT_SAFE" ONLY if the target object clearly fell out of reach, sensors failed
+  permanently, or repeated attempts are physically unrecoverable.
 - Choose "CONTINUE" ONLY if the robot is clearly succeeding normally (false alarm).
 
 Respond ONLY with a valid JSON object matching this exact schema:
@@ -43,8 +65,13 @@ Respond ONLY with a valid JSON object matching this exact schema:
   "failure_detected": true | false,
   "failure_type": "NONE|GRASP_MISS|SLIP_DROP|COLLISION_STUCK|WRONG_OBJECT|UNRECOVERABLE",
   "root_cause": "<concise 1-sentence visual/physical explanation>",
-  "recovery_primitive": "CONTINUE|RETREAT_AND_RETRY|RE_PROMPT|MICRO_OFFSET_RETRY|ABORT_SAFE",
+  "recovery_primitive":
+    "CONTINUE|RETREAT_AND_RETRY|RE_PROMPT|MICRO_OFFSET_RETRY|VISUAL_SERVO_PREGRASP|ABORT_SAFE",
   "refined_prompt": "<cleaned core instruction or null>",
+  "spatial_offset_xyz": [0.0, 0.0, 0.0] or null,
+  "target_bbox_norm": [ymin, xmin, ymax, xmax] or null,
+  "sub_goal_prompt": "<remaining uncompleted stage instruction or null>",
+  "completed_subgoals": ["<completed stage description>"],
   "confidence": 0.0 to 1.0
 }"""
 
@@ -128,8 +155,89 @@ def parse_sse_text_chunks(lines: list[str] | object) -> str:
     return "".join(parts)
 
 
+GROUNDING_SYSTEM_PROMPT = """You normalize noisy conversational robot commands into a clean,
+concise manipulation instruction for a Vision-Language-Action (VLA) robot policy.
+
+CRITICAL LEXICAL RULE:
+- Strip ONLY polite prefixes, conversational fillers, distractor/concessive clauses (e.g.
+  "even though...", "ignoring...", "without bumping..."), and urgency words ("right away").
+- Preserve the EXACT core manipulation verb, target object noun phrases, and goal location
+  verbatim from the user input. Do NOT add extra colors, container words ("bottle", "can"),
+  or synonyms not present in the original command.
+- Return ONLY the single cleaned lowercase command string (no quotes, no JSON, no punctuation)."""
+
+
+def _build_user_text(
+    instruction: str,
+    alert: WatchdogAlert,
+    current_obs: Observation,
+    attempt_history: list[RecoveryAttemptRecord] | None = None,
+) -> str:
+    lines = [
+        f"Task instruction: {instruction}",
+        f"Watchdog alert: {alert.trigger.value} at step {alert.step} ({alert.details})",
+        (
+            f"Current EE pos: {[round(x, 3) for x in current_obs.ee_pos]}, "
+            f"gripper_width: {current_obs.gripper_width:.2f}"
+        ),
+    ]
+    if attempt_history:
+        lines.append("Prior failed recovery attempts in this episode (DO NOT repeat same plan):")
+        for rec in attempt_history[-4:]:
+            pos_str = [round(x, 3) for x in rec.ee_pos]
+            lines.append(
+                f"  - Attempt #{rec.attempt} at step {rec.step} ({rec.trigger}): "
+                f"ee={pos_str}, primitive={rec.primitive}, offset={rec.spatial_offset_xyz}, "
+                f"prompt='{rec.prompt_used}'"
+            )
+        lines.append(
+            "Escalate strategy: use VISUAL_SERVO_PREGRASP / MICRO_OFFSET_RETRY with a concrete "
+            "spatial_offset_xyz or target_bbox_norm, decompose remaining sub_goal_prompt, or "
+            "ABORT_SAFE if unrecoverable."
+        )
+    lines.append("Inspect the 2x2 keyframe grid and return ONLY the JSON diagnosis.")
+    return "\n".join(lines)
+
+
+def _postprocess_diagnosis(
+    diagnosis: VLMDiagnosis,
+    original_instruction: str,
+) -> VLMDiagnosis:
+    """Apply strict lexical guardrail and safe geometric clamping to a parsed VLMDiagnosis."""
+    updates: dict[str, Any] = {}
+    if diagnosis.refined_prompt:
+        updates["refined_prompt"] = verify_and_project_refined_prompt(
+            original_instruction,
+            diagnosis.refined_prompt,
+            allow_subgoal_subset=False,
+        )
+    if diagnosis.sub_goal_prompt:
+        updates["sub_goal_prompt"] = verify_and_project_refined_prompt(
+            original_instruction,
+            diagnosis.sub_goal_prompt,
+            allow_subgoal_subset=True,
+        )
+    if diagnosis.spatial_offset_xyz is not None:
+        clamped = tuple(float(np.clip(v, -0.15, 0.15)) for v in diagnosis.spatial_offset_xyz)
+        updates["spatial_offset_xyz"] = clamped
+    if diagnosis.target_bbox_norm is not None:
+        if len(diagnosis.target_bbox_norm) in (2, 4):
+            updates["target_bbox_norm"] = [
+                float(np.clip(v, 0.0, 1.0)) for v in diagnosis.target_bbox_norm
+            ]
+        else:
+            updates["target_bbox_norm"] = None
+    return diagnosis.model_copy(update=updates) if updates else diagnosis
+
+
 class BaseVLMReasoner(ABC):
     """Abstract interface for event-triggered VLM failure diagnosis."""
+
+    provider_name: str = "generic"
+
+    @property
+    def model_name(self) -> str:
+        return str(getattr(self, "model", self.provider_name))
 
     @abstractmethod
     def diagnose(
@@ -138,12 +246,26 @@ class BaseVLMReasoner(ABC):
         alert: WatchdogAlert,
         keyframes: list[tuple[str, np.ndarray | None]],
         current_obs: Observation,
+        attempt_history: list[RecoveryAttemptRecord] | None = None,
     ) -> VLMDiagnosis:
         """Analyze keyframes and alert context to emit a structured VLMDiagnosis."""
+
+    def ground_instruction(self, instruction: str) -> tuple[str, float]:
+        """Optional lightweight pre-execution instruction normalization.
+
+        Returns ``(grounded_instruction, latency_ms)``. Default falls back cleanly to the
+        deterministic lexical sanitizer so custom VLM subclasses stay 100% compatible.
+        """
+        t0 = time.perf_counter()
+        cleaned, _ = sanitize_noisy_instruction(instruction)
+        return cleaned, round((time.perf_counter() - t0) * 1000.0, 2)
 
 
 class RuleBasedMockReasoner(BaseVLMReasoner):
     """Deterministic zero-cost VLM substitute for offline testing and CI verification."""
+
+    provider_name: str = "mock_vlm"
+    model: str = "rule_based_mock_vlm"
 
     def diagnose(
         self,
@@ -151,6 +273,7 @@ class RuleBasedMockReasoner(BaseVLMReasoner):
         alert: WatchdogAlert,
         keyframes: list[tuple[str, np.ndarray | None]],
         current_obs: Observation,
+        attempt_history: list[RecoveryAttemptRecord] | None = None,
     ) -> VLMDiagnosis:
         t0 = time.perf_counter()
         _ = build_keyframe_grid(keyframes, tile_size=96)
@@ -166,22 +289,30 @@ class RuleBasedMockReasoner(BaseVLMReasoner):
                 latency_ms=(time.perf_counter() - t0) * 1000.0 + 4.0,
             )
 
-        clean_prompt = (
-            instruction.replace("right away.", "")
-            .replace("Hey robot, could you please ", "")
-            .replace("Quickly try to ", "")
-            .replace("Carefully ", "")
-            .replace("Ignoring any clutter nearby, ", "")
-            .strip()
-        )
-        noisy_prompt = clean_prompt != instruction.strip()
+        clean_prompt, noisy_prompt = sanitize_noisy_instruction(instruction)
+        prior_attempts = len(attempt_history) if attempt_history else 0
+
+        if alert.trigger.value == "PERCEPTION_FAULT":
+            return VLMDiagnosis(
+                failure_detected=True,
+                failure_type=FailureType.UNRECOVERABLE,
+                root_cause="Primary camera remained blinded beyond safe hold threshold.",
+                recovery_primitive=RecoveryPrimitive.ABORT_SAFE,
+                refined_prompt=None,
+                confidence=0.95,
+                latency_ms=(time.perf_counter() - t0) * 1000.0 + 4.0,
+            )
 
         if alert.trigger.value == "GRIPPER_SLIP":
             return VLMDiagnosis(
                 failure_detected=True,
                 failure_type=FailureType.SLIP_DROP,
                 root_cause="Object slipped out of the gripper during lift; safe retreat required.",
-                recovery_primitive=RecoveryPrimitive.RETREAT_AND_RETRY,
+                recovery_primitive=(
+                    RecoveryPrimitive.VISUAL_SERVO_PREGRASP
+                    if prior_attempts >= 1
+                    else RecoveryPrimitive.RETREAT_AND_RETRY
+                ),
                 refined_prompt=clean_prompt if noisy_prompt else None,
                 confidence=0.91,
                 latency_ms=(time.perf_counter() - t0) * 1000.0 + 4.0,
@@ -200,9 +331,17 @@ class RuleBasedMockReasoner(BaseVLMReasoner):
 
         return VLMDiagnosis(
             failure_detected=True,
-            failure_type=FailureType.GRASP_MISS,
+            failure_type=(
+                FailureType.COLLISION_STUCK
+                if alert.trigger.value in ("STAGNATION", "ACTION_MISMATCH")
+                else FailureType.GRASP_MISS
+            ),
             root_cause=f"Triggered by {alert.trigger.value}: gripper stalled off-target.",
-            recovery_primitive=RecoveryPrimitive.RETREAT_AND_RETRY,
+            recovery_primitive=(
+                RecoveryPrimitive.MICRO_OFFSET_RETRY
+                if prior_attempts >= 1
+                else RecoveryPrimitive.RETREAT_AND_RETRY
+            ),
             refined_prompt=None,
             confidence=0.86,
             latency_ms=(time.perf_counter() - t0) * 1000.0 + 4.0,
@@ -210,11 +349,9 @@ class RuleBasedMockReasoner(BaseVLMReasoner):
 
 
 class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
-    """Production VLM client for Qwen-Omni / Qwen-VL (DashScope), Gemini, OpenAI, and vLLM.
+    """Production VLM client for OpenAI, Gemini, Qwen-VL/Qwen-Omni (DashScope), vLLM, and Ollama."""
 
-    Automatically detects Qwen-Omni models (e.g. ``qwen3.8-omni-flash``) and enables SSE streaming
-    plus ``modalities=["text"]`` as required by DashScope's OpenAI-compatible endpoint.
-    """
+    provider_name: str = "openai_compatible"
 
     def __init__(
         self,
@@ -223,6 +360,8 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         model: str | None = None,
         timeout_seconds: float = 30.0,
         stream: bool | None = None,
+        prompt_context: str = "",
+        extra_body: dict[str, Any] | None = None,
         save_artifacts_dir: Path | None = None,
         env_path: Path | None = None,
     ) -> None:
@@ -240,6 +379,8 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         self.timeout_seconds = timeout_seconds
         self._is_omni = "omni" in self.model.lower()
         self.stream = self._is_omni if stream is None else stream
+        self.prompt_context = prompt_context.strip()
+        self.extra_body = dict(extra_body or {})
         self.save_artifacts_dir = save_artifacts_dir
         self._call_counter = 0
         if save_artifacts_dir is not None and save_artifacts_dir.is_dir():
@@ -248,12 +389,68 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
                 if len(parts) >= 2 and parts[1].isdigit():
                     self._call_counter = max(self._call_counter, int(parts[1]))
 
+    def _build_system_prompt(self) -> str:
+        if self.prompt_context:
+            return f"{SYSTEM_PROMPT}\n\nEnvironment Context:\n{self.prompt_context}"
+        return SYSTEM_PROMPT
+
+    def ground_instruction(self, instruction: str) -> tuple[str, float]:
+        """Use the live VLM/LLM (text-only) + lexical guardrail to clean conversational prompts."""
+        if not needs_instruction_grounding(instruction):
+            return instruction, 0.0
+        t0 = time.perf_counter()
+        payload: dict[str, object] = {
+            "model": self.model,
+            "temperature": 0.0,
+            "stream": self.stream,
+            "messages": [
+                {"role": "system", "content": GROUNDING_SYSTEM_PROMPT},
+                {"role": "user", "content": instruction},
+            ],
+            **self.extra_body,
+        }
+        if self._is_omni:
+            payload.setdefault("modalities", ["text"])
+            payload.setdefault("enable_thinking", False)
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            with httpx.Client(timeout=min(self.timeout_seconds, 15.0)) as client:
+                if self.stream:
+                    with client.stream(
+                        "POST",
+                        f"{self.base_url}/chat/completions",
+                        json=payload,
+                        headers=headers,
+                    ) as resp:
+                        resp.raise_for_status()
+                        raw = parse_sse_text_chunks(resp.iter_lines())
+                else:
+                    resp = client.post(
+                        f"{self.base_url}/chat/completions",
+                        json=payload,
+                        headers=headers,
+                    )
+                    resp.raise_for_status()
+                    raw = resp.json()["choices"][0]["message"]["content"]
+            candidate = raw.strip().strip('"').strip("'").rstrip(".!")
+            verified = verify_and_project_refined_prompt(instruction, candidate)
+            if verified:
+                return verified, round((time.perf_counter() - t0) * 1000.0, 2)
+        except Exception:
+            pass
+        cleaned, _ = sanitize_noisy_instruction(instruction)
+        return cleaned, round((time.perf_counter() - t0) * 1000.0, 2)
+
     def diagnose(
         self,
         instruction: str,
         alert: WatchdogAlert,
         keyframes: list[tuple[str, np.ndarray | None]],
         current_obs: Observation,
+        attempt_history: list[RecoveryAttemptRecord] | None = None,
     ) -> VLMDiagnosis:
         t0 = time.perf_counter()
         self._call_counter += 1
@@ -262,19 +459,13 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         grid.save(buf, format="JPEG", quality=85)
         b64_img = base64.b64encode(buf.getvalue()).decode("ascii")
 
-        user_text = (
-            f"Task instruction: {instruction}\n"
-            f"Watchdog alert: {alert.trigger.value} at step {alert.step} ({alert.details})\n"
-            f"Current EE pos: {[round(x, 3) for x in current_obs.ee_pos]}, "
-            f"gripper_width: {current_obs.gripper_width:.2f}\n"
-            "Inspect the 2x2 keyframe grid and return ONLY the JSON diagnosis."
-        )
+        user_text = _build_user_text(instruction, alert, current_obs, attempt_history)
         payload: dict[str, object] = {
             "model": self.model,
             "temperature": 0.1,
             "stream": self.stream,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": self._build_system_prompt()},
                 {
                     "role": "user",
                     "content": [
@@ -286,10 +477,11 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
                     ],
                 },
             ],
+            **self.extra_body,
         }
         if self._is_omni:
-            payload["modalities"] = ["text"]
-            payload["enable_thinking"] = False
+            payload.setdefault("modalities", ["text"])
+            payload.setdefault("enable_thinking", False)
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -317,11 +509,8 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
                     raw_content = resp.json()["choices"][0]["message"]["content"]
 
             parsed = json.loads(_extract_json_block(raw_content))
-            diagnosis = VLMDiagnosis.model_validate(parsed)
-            if diagnosis.refined_prompt:
-                diagnosis.refined_prompt = diagnosis.refined_prompt.strip().rstrip(".!").lower()
+            diagnosis = _postprocess_diagnosis(VLMDiagnosis.model_validate(parsed), instruction)
         except Exception as exc:
-            # Safe fallback so a transient API hiccup never crashes the robot control loop
             diagnosis = VLMDiagnosis(
                 failure_detected=True,
                 failure_type=FailureType.GRASP_MISS,
@@ -341,4 +530,145 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
                 diagnosis.model_dump_json(indent=2), encoding="utf-8"
             )
 
+        return diagnosis
+
+
+class LocalHFVLMReasoner(BaseVLMReasoner):
+    """Offline local Hugging Face VLM reasoner (Qwen2.5-VL-3B/7B, SmolVLM2, LLaVA, etc.).
+
+    Enables air-gapped, zero-API-cost slow-path diagnosis and local vs cloud VLM ablation.
+    Supports optional 4-bit quantization and ``injected_generator`` for fast CPU unit tests.
+    """
+
+    provider_name: str = "local_hf"
+
+    def __init__(
+        self,
+        model: str = "Qwen/Qwen2.5-VL-3B-Instruct",
+        device: str = "cuda",
+        dtype: str = "bfloat16",
+        load_in_4bit: bool = False,
+        max_new_tokens: int = 256,
+        prompt_context: str = "",
+        save_artifacts_dir: Path | None = None,
+        injected_generator: Any | None = None,
+    ) -> None:
+        self.model = model
+        self.device = device
+        self.dtype = dtype
+        self.load_in_4bit = load_in_4bit
+        self.max_new_tokens = max_new_tokens
+        self.prompt_context = prompt_context.strip()
+        self.save_artifacts_dir = save_artifacts_dir
+        self._injected_generator = injected_generator
+        self._processor: Any = None
+        self._hf_model: Any = None
+        self._call_counter = 0
+
+    def _ensure_loaded(self) -> None:
+        if self._injected_generator is not None or self._hf_model is not None:
+            return
+        try:
+            import torch
+            from transformers import AutoModelForImageTextToText, AutoProcessor
+        except ImportError as exc:
+            raise RuntimeError(
+                "PyTorch and transformers are required for LocalHFVLMReasoner. "
+                "Install with: uv sync --extra vlm-local"
+            ) from exc
+
+        torch_dtype = (
+            torch.bfloat16
+            if self.dtype == "bfloat16"
+            else (torch.float16 if self.dtype == "float16" else torch.float32)
+        )
+        load_kwargs: dict[str, Any] = {"torch_dtype": torch_dtype, "low_cpu_mem_usage": True}
+        if self.load_in_4bit:
+            from transformers import BitsAndBytesConfig
+
+            load_kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_compute_dtype=torch_dtype
+            )
+            load_kwargs["device_map"] = "auto"
+
+        self._processor = AutoProcessor.from_pretrained(self.model)
+        mdl = AutoModelForImageTextToText.from_pretrained(self.model, **load_kwargs)
+        if not self.load_in_4bit:
+            resolved = self.device if (self.device == "cpu" or torch.cuda.is_available()) else "cpu"
+            self.device = resolved
+            mdl = mdl.to(resolved)
+        self._hf_model = mdl.eval()
+
+    def _generate_raw(self, grid: Image.Image, sys_prompt: str, user_text: str) -> str:
+        if self._injected_generator is not None:
+            return str(self._injected_generator(grid, sys_prompt, user_text))
+        self._ensure_loaded()
+        import torch
+
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": sys_prompt}]},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": grid},
+                    {"type": "text", "text": user_text},
+                ],
+            },
+        ]
+        prompt_text = self._processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        inputs = self._processor(text=[prompt_text], images=[grid], return_tensors="pt")
+        inputs = {
+            k: v.to(self._hf_model.device) if hasattr(v, "to") else v for k, v in inputs.items()
+        }
+        with torch.inference_mode():
+            out_ids = self._hf_model.generate(
+                **inputs, max_new_tokens=self.max_new_tokens, do_sample=False
+            )
+        prompt_len = inputs["input_ids"].shape[1]
+        gen_ids = out_ids[:, prompt_len:]
+        return str(self._processor.batch_decode(gen_ids, skip_special_tokens=True)[0])
+
+    def diagnose(
+        self,
+        instruction: str,
+        alert: WatchdogAlert,
+        keyframes: list[tuple[str, np.ndarray | None]],
+        current_obs: Observation,
+        attempt_history: list[RecoveryAttemptRecord] | None = None,
+    ) -> VLMDiagnosis:
+        t0 = time.perf_counter()
+        self._call_counter += 1
+        grid = build_keyframe_grid(keyframes, tile_size=224)
+
+        sys_prompt = (
+            f"{SYSTEM_PROMPT}\n\nEnvironment Context:\n{self.prompt_context}"
+            if self.prompt_context
+            else SYSTEM_PROMPT
+        )
+        user_text = _build_user_text(instruction, alert, current_obs, attempt_history)
+
+        try:
+            raw_content = self._generate_raw(grid, sys_prompt, user_text)
+            parsed = json.loads(_extract_json_block(raw_content))
+            diagnosis = _postprocess_diagnosis(VLMDiagnosis.model_validate(parsed), instruction)
+        except Exception as exc:
+            diagnosis = VLMDiagnosis(
+                failure_detected=True,
+                failure_type=FailureType.GRASP_MISS,
+                root_cause=f"Local VLM fallback ({type(exc).__name__}): triggering safe retreat.",
+                recovery_primitive=RecoveryPrimitive.RETREAT_AND_RETRY,
+                refined_prompt=None,
+                confidence=0.70,
+            )
+
+        diagnosis.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        if self.save_artifacts_dir is not None:
+            self.save_artifacts_dir.mkdir(parents=True, exist_ok=True)
+            stem = f"call_{self._call_counter:03d}_step_{alert.step:03d}"
+            grid.save(self.save_artifacts_dir / f"{stem}_grid.jpg", format="JPEG", quality=90)
+            (self.save_artifacts_dir / f"{stem}_diagnosis.json").write_text(
+                diagnosis.model_dump_json(indent=2), encoding="utf-8"
+            )
         return diagnosis

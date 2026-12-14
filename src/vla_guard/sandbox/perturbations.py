@@ -1,4 +1,4 @@
-"""Four-dimensional OOD perturbation pipeline: visual, control, physical, and prompt."""
+"""Four-dimensional OOD perturbations: multi-camera visual, multi-arm control, physical, prompt."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from vla_guard.sandbox.base import BaseSandboxEnv
-from vla_guard.schemas import Observation, PerturbationConfig
+from vla_guard.schemas import Observation, PerturbationConfig, RobotSpec
 
 _NOISY_PREFIXES = (
     "Hey robot, could you please ",
@@ -17,21 +17,44 @@ _NOISY_PREFIXES = (
     "Ignoring any clutter nearby, ",
 )
 
-_DISTRACTOR_CLAUSES = (
-    "even though the kitchen lighting is dim and someone moved the dishes earlier, ",
-    "without touching the stove or the wooden drawer on the right side, ",
-    "as smoothly as possible before the timer runs out, ",
-)
+_DOMAIN_DISTRACTORS: dict[str, tuple[str, ...]] = {
+    "generic": (
+        "even though the lighting is dim and someone moved nearby items earlier, ",
+        "without bumping into any surrounding fixtures on the workspace, ",
+        "as smoothly as possible before the timer runs out, ",
+    ),
+    "kitchen": (
+        "even though the kitchen lighting is dim and someone moved the dishes earlier, ",
+        "without touching the stove or the wooden drawer on the right side, ",
+        "as smoothly as possible before the timer runs out, ",
+    ),
+    "tabletop": (
+        "even though the overhead camera flickered and extra objects are on the table, ",
+        "avoiding any clutter near the edge of the mat, ",
+        "as steadily as possible before the deadline expires, ",
+    ),
+    "industrial": (
+        "despite slight conveyor vibration and ambient factory glare, ",
+        "keeping clear of the fixture clamp on the side, ",
+        "within the cycle time budget without colliding, ",
+    ),
+}
 
 
 class PerturbationPipeline:
-    """Composable OOD perturbation engine applied around environment observations & actions."""
+    """Composable OOD perturbation engine supporting arbitrary cameras and single/dual-arm specs."""
 
-    def __init__(self, config: PerturbationConfig, seed: int = 42) -> None:
+    def __init__(
+        self,
+        config: PerturbationConfig,
+        seed: int = 42,
+        robot_spec: RobotSpec | None = None,
+    ) -> None:
         self.config = config
+        self.robot_spec = robot_spec
         self._rng = np.random.default_rng(seed)
         self._action_queue: deque[list[float]] = deque()
-        self._last_frame_overview: np.ndarray | None = None
+        self._last_frames: dict[str, np.ndarray] = {}
         self._physical_applied = False
         self._slip_applied = False
         self._last_step = 0
@@ -41,7 +64,7 @@ class PerturbationPipeline:
         if seed is not None:
             self._rng = np.random.default_rng(seed)
         self._action_queue.clear()
-        self._last_frame_overview = None
+        self._last_frames.clear()
         self._physical_applied = False
         self._slip_applied = False
         self._last_step = 0
@@ -52,14 +75,26 @@ class PerturbationPipeline:
             return instruction
         clean = instruction.replace("_", " ").strip()
         style = self.config.prompt.paraphrase_style
-        prefix = str(self._rng.choice(_NOISY_PREFIXES))
+        prefixes = (
+            tuple(self.config.prompt.custom_prefixes)
+            if self.config.prompt.custom_prefixes
+            else _NOISY_PREFIXES
+        )
+        prefix = str(self._rng.choice(prefixes))
 
         if style == "distractor_clauses":
-            clause = str(self._rng.choice(_DISTRACTOR_CLAUSES))
+            distractors = (
+                tuple(self.config.prompt.custom_distractors)
+                if self.config.prompt.custom_distractors
+                else _DOMAIN_DISTRACTORS.get(
+                    self.config.prompt.domain, _DOMAIN_DISTRACTORS["generic"]
+                )
+            )
+            clause = str(self._rng.choice(distractors))
             rewritten = f"{prefix}{clause}{clean} right away."
         elif style == "verbose_ambiguous":
             rewritten = (
-                f"Kitchen assistant request: first verify the tabletop workspace, then {clean}, "
+                f"Assistant request: first inspect the workspace carefully, then {clean}, "
                 "and make sure everything stays neat right away."
             )
         else:
@@ -73,9 +108,6 @@ class PerturbationPipeline:
         if not self.config.enabled:
             return obs
 
-        overview = obs.rgb_overview
-        wrist = obs.rgb_wrist
-
         ctrl_active = self.config.control.enabled and (
             self.config.control.active_until_step is None
             or obs.step <= self.config.control.active_until_step
@@ -85,25 +117,36 @@ class PerturbationPipeline:
             or obs.step <= self.config.visual.active_until_step
         )
 
-        if ctrl_active and overview is not None:
-            if (
-                self._last_frame_overview is not None
-                and self._rng.random() < self.config.control.frame_drop_prob
-            ):
-                overview = self._last_frame_overview.copy()
-            else:
-                self._last_frame_overview = overview.copy()
+        target_cams = (
+            set(self.config.visual.target_cameras)
+            if self.config.visual.target_cameras is not None
+            else None
+        )
 
-        if vis_active:
-            if overview is not None:
-                overview = self._apply_visual_shift(overview)
-            if wrist is not None:
-                wrist = self._apply_visual_shift(wrist)
+        new_images: dict[str, np.ndarray] = {}
+        for cam_name, frame in obs.all_images().items():
+            img = np.asarray(frame, dtype=np.uint8)
+            if ctrl_active:
+                if (
+                    cam_name in self._last_frames
+                    and self._rng.random() < self.config.control.frame_drop_prob
+                ):
+                    img = self._last_frames[cam_name].copy()
+                else:
+                    self._last_frames[cam_name] = img.copy()
+
+            if vis_active and (target_cams is None or cam_name in target_cams):
+                img = self._apply_visual_shift(img)
+            new_images[cam_name] = img
+
+        overview = new_images.get("overview", obs.rgb_overview)
+        wrist = new_images.get("wrist", obs.rgb_wrist)
 
         return obs.model_copy(
             update={
                 "rgb_overview": overview,
                 "rgb_wrist": wrist,
+                "images": new_images,
                 "metadata": {
                     **obs.metadata,
                     "visual_perturbed": vis_active,
@@ -124,9 +167,17 @@ class PerturbationPipeline:
             return list(action)
 
         arr = np.array(action, dtype=np.float64)
+        n = len(arr)
+        gripper_idxs = (
+            self.robot_spec.resolved_gripper_indices(n)
+            if self.robot_spec is not None
+            else ({n - 1} if n > 0 else set())
+        )
+        motion_idxs = [i for i in range(n) if i not in gripper_idxs]
+
         noise_std = self.config.control.action_noise_std
-        if noise_std > 0.0:
-            arr[:-1] += self._rng.normal(0.0, noise_std, size=len(arr) - 1)
+        if noise_std > 0.0 and motion_idxs:
+            arr[motion_idxs] += self._rng.normal(0.0, noise_std, size=len(motion_idxs))
 
         delayed_action = arr.tolist()
         delay = self.config.control.action_delay_steps
@@ -135,16 +186,27 @@ class PerturbationPipeline:
 
         self._action_queue.append(delayed_action)
         if len(self._action_queue) <= delay:
-            # Zero-motion hold while filling latency buffer
-            return [0.0] * (len(action) - 1) + [action[-1]]
+            # Zero-motion hold on non-gripper dims while filling latency buffer
+            hold = [0.0] * n
+            for g_idx in gripper_idxs:
+                hold[g_idx] = float(action[g_idx])
+            return hold
         return self._action_queue.popleft()
 
     def maybe_inject_physical(self, env: BaseSandboxEnv, obs: Observation) -> str | None:
-        """Inject physical perturbations into the simulation state and return event tag if fired."""
+        """Inject physical perturbations into the simulation state if supported by the env."""
         if not (self.config.enabled and self.config.physical.enabled):
             return None
 
-        if not self._physical_applied and obs.step >= self.config.physical.trigger_step:
+        spec = getattr(env, "robot_spec", None)
+        can_shift = True if spec is None else bool(spec.supports_object_shift)
+        can_slip = True if spec is None else bool(spec.supports_gripper_slip)
+
+        if (
+            can_shift
+            and not self._physical_applied
+            and obs.step >= self.config.physical.trigger_step
+        ):
             env.apply_object_shift(self.config.physical.object_shift_xyz)
             self._physical_applied = True
             tag = f"OBJECT_SHIFT@step={obs.step}"
@@ -153,7 +215,8 @@ class PerturbationPipeline:
 
         grasped = bool(obs.metadata.get("grasped", False))
         if (
-            grasped
+            can_slip
+            and grasped
             and not self._slip_applied
             and obs.step > 15
             and self._rng.random() < self.config.physical.gripper_slip_prob

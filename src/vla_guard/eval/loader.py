@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from vla_guard.eval.runner import aggregate_metrics
-from vla_guard.schemas import EpisodeSummary, ModeMetrics, VLMDiagnosis
+from vla_guard.schemas import EpisodeSummary, ModeMetrics, RunManifest, VLMDiagnosis
 
 _STEP_RE = re.compile(r"step_(\d+)")
 
@@ -38,11 +38,70 @@ class ExperimentRun:
     episodes: list[EpisodeSummary] = field(default_factory=list)
     clips: list[Path] = field(default_factory=list)
     vlm_artifacts: list[VLMArtifactRecord] = field(default_factory=list)
+    manifest: RunManifest | None = None
 
     @property
     def is_real_3d(self) -> bool:
+        if self.manifest is not None:
+            return bool(
+                self.manifest.is_simulated_3d
+                or self.manifest.env_backend.lower() not in ("", "mock")
+            )
         lower = self.name.lower()
-        return "libero" in lower or "smolvla" in lower or "multisuit" in lower
+        return any(
+            token in lower
+            for token in (
+                "libero",
+                "smolvla",
+                "multisuit",
+                "maniskill",
+                "simpler",
+                "ros2",
+                "openvla",
+                "pi0",
+            )
+        )
+
+    @property
+    def env_backend(self) -> str:
+        if self.manifest is not None and self.manifest.env_backend:
+            return self.manifest.env_backend
+        for ep in self.episodes:
+            if ep.env_backend:
+                return ep.env_backend
+        return "libero" if self.is_real_3d else "mock"
+
+    @property
+    def policy_label(self) -> str:
+        if self.manifest is not None:
+            return self.manifest.model_id or self.manifest.policy_type or "unknown"
+        for ep in self.episodes:
+            if ep.policy_name:
+                return ep.policy_name
+        return "smolvla" if self.is_real_3d else "mock_vla"
+
+    @property
+    def vlm_label(self) -> str:
+        if self.manifest is not None:
+            return self.manifest.vlm_model or self.manifest.vlm_provider or ""
+        for ep in self.episodes:
+            if ep.vlm_model:
+                return ep.vlm_model
+        return ""
+
+    @property
+    def display_tag(self) -> str:
+        if self.manifest is not None:
+            if not self.metrics and self.vlm_artifacts:
+                return "VLM Smoke"
+            backend = self.manifest.env_backend.upper() or "ENV"
+            policy = self.manifest.policy_type or "policy"
+            return f"{backend} · {policy}"
+        return (
+            "Real 3D LIBERO"
+            if self.is_real_3d
+            else ("VLM Smoke" if not self.metrics else "Mock CI")
+        )
 
     @property
     def has_ablation_modes(self) -> bool:
@@ -129,6 +188,15 @@ def load_experiment_run(run_dir: Path) -> ExperimentRun:
     clips.extend(sorted(p for p in run_dir.glob("*.gif") if p not in clips))
 
     vlm_artifacts = load_vlm_artifacts(run_dir)
+
+    manifest: RunManifest | None = None
+    manifest_path = run_dir / "run_manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = RunManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            manifest = None
+
     return ExperimentRun(
         name=run_dir.name,
         path=run_dir,
@@ -136,6 +204,7 @@ def load_experiment_run(run_dir: Path) -> ExperimentRun:
         episodes=episodes,
         clips=clips,
         vlm_artifacts=vlm_artifacts,
+        manifest=manifest,
     )
 
 

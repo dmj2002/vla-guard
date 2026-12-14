@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from vla_guard.sandbox.base import BaseSandboxEnv
-from vla_guard.schemas import Observation
+from vla_guard.schemas import ControlMode, Observation, RobotSpec
 
 
 def quat_to_axis_angle(quat_xyzw: np.ndarray) -> np.ndarray:
@@ -48,10 +48,31 @@ class LiberoSandboxEnv(BaseSandboxEnv):
     gripper=-1.0 opens and gripper=+1.0 closes (standard robosuite Franka convention).
     """
 
+    backend_name: str = "libero"
     action_dim: int = 7
     gripper_open_cmd: float = -1.0
     retreat_action_scale: float = 0.65
     reanchor_p_gain: float = 10.0
+
+    @property
+    def robot_spec(self) -> RobotSpec:
+        return RobotSpec(
+            name="franka_panda_osc_pose",
+            control_mode=ControlMode.DELTA_EEF_OSC,
+            control_hz=20.0,
+            action_dim=self.action_dim,
+            arm_count=1,
+            gripper_indices=[-1],
+            gripper_open_val=self.gripper_open_cmd,
+            gripper_close_val=1.0,
+            retreat_action_scale=self.retreat_action_scale,
+            reanchor_p_gain=self.reanchor_p_gain,
+            ori_p_gain=2.5,
+            ori_action_clip=0.5,
+            camera_names=["overview", "wrist"],
+            supports_object_shift=True,
+            supports_gripper_slip=True,
+        )
 
     def __init__(
         self,
@@ -242,13 +263,21 @@ class LiberoSandboxEnv(BaseSandboxEnv):
         overview = self._orient_image(raw.get("agentview_image"))
         wrist = self._orient_image(raw.get("robot0_eye_in_hand_image"))
 
+        images: dict[str, Any] = {}
+        if overview is not None:
+            images["overview"] = overview
+        if wrist is not None:
+            images["wrist"] = wrist
+
         return Observation(
             step=self._step,
             instruction=self._task_language,
             ee_pos=(float(ee_pos_arr[0]), float(ee_pos_arr[1]), float(ee_pos_arr[2])),
+            ee_ori=(float(axis_angle[0]), float(axis_angle[1]), float(axis_angle[2])),
             gripper_width=gripper_width,
             rgb_overview=overview,
             rgb_wrist=wrist,
+            images=images,
             metadata={
                 "state": state_8d,
                 "suite_name": self.suite_name,

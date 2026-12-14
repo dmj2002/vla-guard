@@ -15,18 +15,31 @@
 
 Verified end-to-end across **100+ real 3D episodes** via our decoupled Client-Server HTTP policy stack (10-step action-chunk batching) on a single laptop **NVIDIA RTX 2050 (4 GB VRAM)** under WSL2 (`MUJOCO_GL=osmesa`, `bfloat16` autocast, **925 MiB peak VRAM**):
 
-### 1. Real 3D Closed-Loop Recovery Ablation (`LIBERO-Spatial` Full 10/10 Tasks × 4 Modes = 40 Episodes)
+### 1. Full 40-Task Real 3D Closed-Loop Recovery Ablation (All 4 LIBERO Suites = 200 Episodes across v1 & v2.1)
 
-Under transient early camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite across **all 10 `LIBERO-Spatial` tasks** with live **`qwen3.8-omni-flash`** SSE streaming diagnosis:
+Evaluated across **all 40 standard LIBERO tasks** (`libero_spatial`, `libero_object`, `libero_goal`, and long-horizon `libero_10`) under transient early camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite with live **`qwen3.8-omni-flash`** SSE streaming diagnosis (WSL2 + RTX 2060 Max-Q, `bfloat16`, `MUJOCO_GL=osmesa`):
 
-| Ablation Mode | Episodes | Success Rate | Recovery Rate (RSR) | Avg Steps | VLM Calls / Ep |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| **Exp 1 · `clean_baseline`** (No perturbation) | 10 | **80.0% (8/10)** | — | 128.7 | 0.00 |
-| **Exp 2 · `ood_no_guard`** (No monitoring / recovery) | 10 | **0.0% (0/10)** | 0.0% | 258.0 | 0.00 |
-| **Exp 3 · `naive_retry`** (Watchdog + blind SO(3) retreat, no VLM) | 10 | **0.0% (0/10)** | 0.0% | 260.0 | 0.00 |
-| **Exp 4 · `full_vla_guard`** (Watchdog + `qwen3.8-omni-flash` + SO(3) 6-DoF Re-anchor) | 10 | **30.0% (3/10)** | **30.0% (3/10)** | 247.6 | **1.10** |
+| Ablation Mode (All 40 Tasks) | Episodes | Success Rate | Clean-Ceiling Retention | Safe Abort | Avg Steps | Alerts / Ep | VLM Calls / Ep |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Exp 1 · `clean_baseline`** (No perturbation) | 40 | **77.5% (31/40)** | 100.0% | 0.0% | 213.0 | 0.00 | 0.00 |
+| **Exp 2 · `ood_no_guard`** (No monitoring / recovery) | 40 | **0.0% (0/40)** | 0.0% | 0.0% | 415.0 | 0.00 | 0.00 |
+| **Exp 3 · `naive_retry`** (Watchdog + blind SO(3) retreat, no VLM) | 40 | **2.5% (1/40)** | 3.2% | 15.0% | 391.2 | 2.20 | 0.00 |
+| **Exp 4a · `VLA-Guard v1`** (Reactive Watchdog + VLM + SO(3) Reset) | 40 | **20.0% (8/40)** | 25.8% | 7.5% | 372.1 | 1.90 | 1.90 |
+| **Exp 4b · `VLA-Guard v2.1` (Phase B Full)** *(PerceptionGate + Step-0 VLM Grounding & Lexical Guardrail + Calibrated Action-Residual Watchdog + Episodic Spatial/Sub-Goal Recovery)* | 40 | **65.0% (26/40)** | **83.9%** | **2.5%** | **278.9** | **0.78** | **1.77** |
 
-> **Key Takeaway:** Blind retreat without VLM prompt cleanup (`naive_retry`) recovers **0/10 (0.0%)**, whereas **Full VLA-Guard** recovers **3/10 (+30.0 pp — 37.5% of clean-solvable tasks: Task 3 at step 206, Task 1 at step 232, Task 8 at step 218)** while invoking the VLM only **1.10 times per episode** (0.0% clean false-positive rate across all 8 passing clean episodes).
+**Per-Suite Breakdown (10 tasks per suite):**
+
+| LIBERO Suite | `clean_baseline` | `ood_no_guard` | `naive_retry` | `VLA-Guard v1` | **`VLA-Guard v2.1`** | Gain vs v1 | Gain vs No-Guard | VLM Calls / Ep |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`libero_spatial`** | 70.0% (7/10) | 0.0% (0/10) | 10.0% (1/10) | 30.0% (3/10) | **70.0% (7/10)** | **+40.0 pp** | **+70.0 pp** | 1.30 |
+| **`libero_object`** | 80.0% (8/10) | 0.0% (0/10) | 0.0% (0/10) | 0.0% (0/10) | **70.0% (7/10)** | **+70.0 pp** | **+70.0 pp** | 1.70 |
+| **`libero_goal`** | 100.0% (10/10) | 0.0% (0/10) | 0.0% (0/10) | 20.0% (2/10) | **70.0% (7/10)** | **+50.0 pp** | **+70.0 pp** | 1.80 |
+| **`libero_10` (Long)** | 60.0% (6/10) | 0.0% (0/10) | 0.0% (0/10) | 30.0% (3/10) | **50.0% (5/10)** | **+20.0 pp** | **+50.0 pp** | 2.30 |
+
+> **Statistical Significance & Mechanism Attribution (200 Real 3D Episodes):**
+> * Under paired exact McNemar tests across all 40 tasks, **`VLA-Guard v2.1`** achieves overwhelming statistical significance over `ood_no_guard` (**26/40 vs 0/40, $p = 2.98 \times 10^{-8}$**), `naive_retry` (**26/40 vs 1/40, $p = 5.96 \times 10^{-8}$**), and `VLA-Guard v1` (**26/40 vs 8/40, 3.25× success rate, $p = 1.21 \times 10^{-4}$**), retaining **83.9%** of the clean baseline ceiling (`26/31`) while cutting average episode length by **93 steps** (`372.1 -> 278.9`) and Watchdog alerts by **2.4×** (`1.90 -> 0.78`).
+> * **Proactive + Reactive Synergy**: Among the 26 rescued tasks, **20** prevented catastrophic OOD drift proactively via `PerceptionGate` (Hold-in-Place interlock during steps 0–55 camera blackout + online exposure recovery) and Step-0 VLM Instruction Grounding (enforced by `PromptGuard` for **0% lexical drift**), while **6** additional episodes (4 on `libero_object` — alphabet soup, cream cheese, bbq sauce, butter — plus 2 on `libero_goal` — articulated drawer+bowl and stove control) encountered mid-episode failures and were rescued live by the calibrated Watchdog + Episodic VLM + Adaptive $SO(3)$ / Spatial RecoveryFSM.
+> * **Solving `libero_object` (`0% -> 70%`)**: Eliminating early blackout drift, expanding adaptive re-anchor budgets (`max_reanchor_steps=32`), and enforcing strict vocabulary preservation (`verify_and_project_refined_prompt`, eliminating VLM hallucinations such as `"salad dressing bottle"` / `"silver bowl"`) lifted `libero_object` from **0/10 to 7/10 (+70.0 pp)**.
 
 <p align="center">
   <img src="assets/libero_vla_guard_recovery.gif" alt="Real 3D OOD No-Guard Fail vs Full VLA-Guard Recovery" width="540" />
@@ -97,10 +110,25 @@ Open-source Vision-Language-Action (VLA) models such as **SmolVLA**, **OpenVLA**
 
 Inspired by **REFLECT (CoRL 2023)**, **AHA (ICLR 2025)**, and **FailSafe (2025/2026)**, **VLA-Guard** pairs a decoupled policy evaluation sandbox with a **Fast-Slow closed-loop recovery system**:
 
-1. **4D Procedural OOD Stress-Test Engine**: Composable perturbations across **Visual**, **Control Latency/Noise**, **Physical Object Shift / Gripper Slip**, and **Prompt Paraphrase**.
-2. **20Hz Zero-Overhead Kinematic Watchdog (Fast Path)**: Uses pure proprioception (EE pose & gripper width, zero simulator privileged state) to detect `STAGNATION`, `OSCILLATION`, `GRIPPER_SLIP`, and `TIMEOUT`.
-3. **Event-Triggered VLM Failure Reasoner (Slow Path)**: Invoked only upon watchdog alert; composes a labeled 2x2 keyframe strip (Start / Pre-Alert / Overview / Wrist) and outputs strict Pydantic-validated JSON root-cause diagnoses.
-4. **Closed-Loop Recovery FSM**: Executes safe `+Z` retreat, **flushes stale VLA action-chunk queues**, refines ambiguous prompts (`RE_PROMPT`), or triggers `ABORT_SAFE` on unrecoverable workspace failures.
+1. **4D Procedural OOD Stress-Test Engine**: Composable multi-camera (`target_cameras`) and multi-arm (`RobotSpec.gripper_indices`) perturbations across **Visual**, **Control Latency/Noise**, **Physical Object Shift / Gripper Slip**, and domain-agnostic **Prompt Paraphrase**.
+2. **Proactive PerceptionGate & Lexical PromptGuard (Front-End)**: `<1ms` camera health interlock (`HOLD_IN_PLACE` during severe blackout/occlusion + online gamma exposure restoration) paired with Step-0 VLM Instruction Grounding and a programmatic lexical guardrail verifier that prevents OOD noun hallucinations.
+3. **Frequency-Aware Multi-Signal Watchdog (Fast Path)**: Uses pure proprioception (EE pose / joint `qpos` + gripper width + commanded action residual, zero simulator privileged state) at arbitrary control frequencies (5Hz–50Hz) to detect `STAGNATION`, `OSCILLATION`, `GRIPPER_SLIP`, `ACTION_MISMATCH`, `PERCEPTION_FAULT`, and `TIMEOUT`.
+4. **Episodic Memory VLM Reasoner (Slow Path)**: Event-triggered multimodal diagnosis supporting OpenAI-compatible APIs (Qwen / Gemini / OpenAI / vLLM / Ollama) and **offline local HuggingFace VLMs** (`LocalHFVLMReasoner`); tracks prior failed attempts per episode to escalate recovery strategies.
+5. **Control-Space-Agnostic Spatial Recovery FSM**: Supports `DELTA_EEF_OSC` (adaptive $SO(3)$ 6-DoF re-anchoring), `ABS_EEF_POSE`, and `JOINT_POS` / `JOINT_DELTA` (single & bimanual robots), executing `RETREAT_AND_RETRY`, persistent `MICRO_OFFSET_RETRY`, grounded `VISUAL_SERVO_PREGRASP`, multi-stage sub-goal local recovery, and hardware `ABORT_SAFE` (`emergency_stop()`).
+
+---
+
+## Multi-Environment, Multi-Model & Multi-VLM Plugin Architecture
+
+VLA-Guard uses decorator-driven plugin registries (`vla-guard list-plugins`), a unified `RobotSpec` embodiment contract, and self-describing `run_manifest.json` artifacts so any simulator, policy, or VLM can be swapped via YAML/CLI with zero core code changes:
+
+| Plugin Layer | Built-in Backends (`vla-guard list-plugins`) | Extensibility & Highlights |
+| :--- | :--- | :--- |
+| **Sandboxes (Env Registry)** | `libero`, `maniskill`, `simpler`, `gym`, `ros2`, `mock` | Multi-camera `Observation.images`, `RobotSpec` (`DELTA_EEF_OSC` / `ABS_EEF_POSE` / `JOINT_POS` / `JOINT_DELTA`), lazy imports, ROS2 `estop_topic` interlock (`@register_env`) |
+| **Policies (Policy Registry)** | `smolvla`, `lerobot` (`act`, `diffusion`, `pi0`, `pi0fast`, `vqbet`, `tdmpc`), `openvla`, `external_http` (`openpi`), `remote`, `mock` | Auto `config.json` LeRobot type resolution, 4-bit/8-bit OpenVLA quantization, dynamic multi-camera & action-dim RPC (`@register_policy`) |
+| **VLM Reasoners (Guard Registry)** | `openai_compatible`, `dashscope`, `openai`, `vllm`, `ollama`, `local_hf`, `mock_vlm` | Cloud SSE streaming + air-gapped local HF VLMs (`Qwen2.5-VL` / `SmolVLM2`), Episodic Memory, `PromptGuard` lexical projection (`@register_reasoner`) |
+
+Ready-to-use YAML templates: [`configs/recovery_fsm.yaml`](configs/recovery_fsm.yaml), [`configs/libero_full40_ablation_v2.yaml`](configs/libero_full40_ablation_v2.yaml), [`configs/maniskill_lerobot.yaml`](configs/maniskill_lerobot.yaml), [`configs/simpler_openvla.yaml`](configs/simpler_openvla.yaml), [`configs/gym_metaworld_template.yaml`](configs/gym_metaworld_template.yaml), and [`configs/ros2_real_robot.yaml`](configs/ros2_real_robot.yaml).
 
 ---
 
@@ -108,37 +136,41 @@ Inspired by **REFLECT (CoRL 2023)**, **AHA (ICLR 2025)**, and **FailSafe (2025/2
 
 ```mermaid
 flowchart LR
-    subgraph Sim["Simulation & OOD Sandbox (Mock 3D / LIBERO)"]
-        Env["Manipulation Environment"]
-        Perturb["4D OOD Perturbation Pipeline"]
+    subgraph Sim["Multi-Env Sandbox (LIBERO / ManiSkill3 / SimplerEnv / Gym / ROS2)"]
+        Env["RobotSpec Environment"]
+        Perturb["4D Multi-Cam / Multi-Arm OOD Engine"]
         Env <--> Perturb
     end
 
-    subgraph PolicySvc["Decoupled Policy Service (SmolVLA / ACT / Mock)"]
-        VLA["Chunking VLA Policy"]
+    subgraph PolicySvc["Decoupled Policy Registry (LeRobot / SmolVLA / OpenVLA / OpenPI)"]
+        VLA["Multi-Camera VLA / IL Policy"]
         Queue["Action Chunk Queue"]
         VLA --> Queue
     end
 
-    subgraph Guard["VLA-Guard Fast-Slow Recovery Core"]
-        Fast["Fast Watchdog (20Hz Proprioception)"]
-        Slow["Slow VLM Reasoner (Event-Triggered 2x2 Grid)"]
-        FSM["Recovery FSM (Retreat / Re-Prompt / Safe Abort)"]
-        Fast -->|"WatchdogAlert"| Slow
-        Slow -->|"VLMDiagnosis JSON"| FSM
+    subgraph Guard["VLA-Guard v2.1 Proactive + Fast-Slow Core"]
+        Gate["PerceptionGate (Hold-in-Place + Auto-Exposure)"]
+        Fast["Fast Watchdog (Kinematics + Action Residual)"]
+        Slow["Slow VLM + Episodic Memory + PromptGuard"]
+        FSM["Control-Space-Agnostic Recovery FSM (SO(3) / Joint / Pre-Grasp)"]
+        Gate -->|"Restored Obs / Fault"| Fast
+        Fast -->|"WatchdogAlert + History"| Slow
+        Slow -->|"Verified VLMDiagnosis"| FSM
     end
 
-    subgraph Ops["Evaluation & Portfolio Observability"]
-        Runner["Config-Driven Ablation Runner"]
-        Report["JSONL Telemetry + Static HTML Report (docs/)"]
+    subgraph Ops["Evaluation & Multi-Run Observability"]
+        Runner["Registry-Driven Runner + run_manifest.json"]
+        Report["Streamlit 5-Tab Compare Dashboard + HTML Report"]
         Runner --> Report
     end
 
-    Perturb -->|"Perturbed RGB + State"| PolicySvc
+    Perturb -->|"Multi-Cam RGB + Proprio"| Gate
+    Gate -->|"Healthy Obs"| PolicySvc
+    Gate -->|"Safe Hold Action"| Env
     Queue -->|"Action"| Env
-    Env -->|"EE Pose + Gripper"| Fast
-    FSM -->|"Flush Chunk Queue + Refined Prompt"| PolicySvc
-    FSM -->|"Safe Retreat Primitive"| Env
+    Env -->|"EE / qpos / Gripper"| Fast
+    FSM -->|"Flush Chunks + Grounded Prompt"| PolicySvc
+    FSM -->|"Spatial Pre-Grasp / Retreat / E-Stop"| Env
     Env --> Ops
     Guard --> Ops
 ```
@@ -169,12 +201,16 @@ uv run vla-guard demo --episodes 12 --record-gif assets/vla_guard_demo.gif --htm
 ### 2. Decoupled Client-Server Mode (Terminal 1 + Terminal 2)
 
 ```bash
-# Terminal 1: Start Policy Inference Server (use --policy smolvla on GPU)
+# Inspect all registered env / policy / VLM plugins
+uv run vla-guard list-plugins
+
+# Terminal 1: Start Policy Inference Server (mock | smolvla | lerobot | act | pi0 | openvla)
 uv run vla-guard serve --policy mock --host 127.0.0.1 --port 8000
 
-# Terminal 2: Run Evaluation Sandbox against the remote policy server
+# Terminal 2: Run Evaluation Sandbox against the remote policy server with guard YAML
 uv run vla-guard eval \
   --config configs/bench_ood_suite.yaml \
+  --guard-config configs/recovery_fsm.yaml \
   --policy-url http://127.0.0.1:8000 \
   --guard-mode full_vla_guard \
   --episodes 5
@@ -201,9 +237,14 @@ bash scripts/run_phase2_ood_libero.sh      # Resumable 6-condition 4D OOD stress
 bash scripts/run_phase3_recovery_libero.sh # Live VLM closed-loop recovery ablation (10/10 tasks)
 bash scripts/run_phase4_multisuites.sh     # Cross-suite LIBERO-Goal + Object showcase
 bash scripts/run_phase5_full40_libero.sh   # Full 40/40 standard LIBERO benchmark (all 4 suites)
+bash scripts/run_full40_ablation_libero.sh # Full 40-task x 4-mode v1 ablation (160 episodes)
+VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v2.yaml \
+  bash scripts/run_full40_ablation_libero.sh # Full 40-task VLA-Guard v2.1 (Phase B) ablation
 ```
 
-To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.example` to `.env` and configure `VLA_GUARD_VLM_*`.
+Modular optional extras in `pyproject.toml`: `--extra policy-lerobot`, `--extra policy-openvla`, `--extra vlm-local`, `--extra sim-libero`, `--extra sim-gym`, `--extra sim-maniskill`, `--extra sim-simpler`, `--extra dashboard`.
+
+To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM / Ollama), copy `.env.example` to `.env` and configure `VLA_GUARD_VLM_*`, or use `--reasoner local_hf` for fully offline HuggingFace VLMs.
 
 ---
 
@@ -227,7 +268,9 @@ To enable live VLM diagnosis (Qwen-VL / Gemini / OpenAI / vLLM), copy `.env.exam
 - [x] **Phase 2**: Resumable 6-condition 4D OOD stress-test matrix (`vla-guard stress --resume`), 10-step chunk batching, passive Failure Taxonomy classifier, real `LIBERO-Spatial + SmolVLA` degradation benchmark (`100% -> 0%`), and side-by-side 3D failure GIF (`v0.2-ood-benchmark`).
 - [x] **Phase 3**: Live `qwen3.8-omni-flash` SSE streaming VLM reasoner, exact SO(3) 6-DoF home-pose re-anchoring (`0.4°` accuracy), per-attempt Watchdog timeout clock, real 3D 4-mode recovery ablation (`0% -> 33.3%`), 2×2 keyframe diagnosis card, and side-by-side recovery GIF (`v0.3-vla-guard`).
 - [x] **Phase 4**: Pure-Python artifact loader (`loader.py`), 4-tab Streamlit + Plotly interactive telemetry/GIF/VLM inspector (`vla-guard dashboard`), cross-suite real 3D LIBERO evaluation (`libero_spatial` 100%, `libero_goal` 100%, `libero_object` 66.7%) + cross-skill GIF, and unified multi-phase GitHub Pages portal (`vla-guard portfolio`, `v0.4-dashboard-multisuites`).
-- [x] **Phase 5**: Full **40/40 standard LIBERO benchmark** (`33/40 = 82.5%` across all 4 suites including `libero_10` long-horizon), expanded **10/10-task (40-episode)** live `qwen3.8-omni-flash` recovery ablation (`0.0% -> 30.0%`, `1.10 VLM calls/ep`), unified GitHub Pages showcase (`docs/index.html`), and **`v1.0.0`** portfolio release.
+- [x] **Phase 5**: Full **40/40 standard LIBERO benchmark** (`33/40 = 82.5%` across all 4 suites including `libero_10` long-horizon), expanded **40-task (160-episode)** live `qwen3.8-omni-flash` recovery ablation (`v1`: `0.0% -> 20.0%`), unified GitHub Pages showcase (`docs/index.html`), and **`v1.0.0`** release.
+- [x] **Phase 6 (Multi-Env / Multi-Model / Multi-VLM Generalization)**: Decorator plugin registries (`sandbox`, `policy_server`, `guard`), `RobotSpec` + multi-camera RPC protocol, `LeRobotPolicyAdapter` (SmolVLA/ACT/Diffusion/Pi0/VQ-BeT), `OpenVLAPolicyAdapter` (4-bit/8-bit), `ExternalHTTPPolicyAdapter`, `ManiSkill3` / `SimplerEnv` / `Gymnasium` / `ROS2` sandbox adapters, control-space-agnostic `RecoveryFSM` (`DELTA_EEF_OSC` / `ABS_EEF_POSE` / `JOINT_POS` / `JOINT_DELTA`), offline `LocalHFVLMReasoner`, `run_manifest.json`, and 5-tab Streamlit Multi-Run Compare dashboard.
+- [x] **Phase 7 (Phase B Proactive + Grounded Spatial Closed-Loop Recovery — `v2.1`)**: Proactive `PerceptionGate` (blackout Hold-in-Place + online auto-exposure), Step-0 VLM Instruction Grounding + `PromptGuard` lexical guardrail, calibrated `ACTION_MISMATCH` residual Watchdog, Episodic Failure Memory, persistent `MICRO_OFFSET_RETRY` / `VISUAL_SERVO_PREGRASP` / multi-anchor & sub-goal local recovery — lifting full 40-task real 3D LIBERO OOD recovery from **`20.0% -> 65.0% (26/40)`** (`libero_object`: **`0% -> 70%`**, $p = 2.98 \times 10^{-8}$ vs No-Guard, $p = 1.21 \times 10^{-4}$ vs v1).
 
 ---
 

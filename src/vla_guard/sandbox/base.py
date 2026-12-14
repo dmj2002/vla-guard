@@ -1,21 +1,51 @@
-"""Abstract sandbox interface and deterministic mock manipulation environment."""
+"""Abstract sandbox interface, capability protocols, and deterministic mock environment."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from vla_guard.schemas import Observation
+from vla_guard.schemas import ControlMode, Observation, RobotSpec
+
+
+@runtime_checkable
+class SupportsPhysicalPerturbation(Protocol):
+    """Optional capability protocol for simulators supporting privileged physical injections."""
+
+    def apply_object_shift(self, delta_xyz: tuple[float, float, float]) -> None: ...
+
+    def force_gripper_slip(self) -> None: ...
 
 
 class BaseSandboxEnv(ABC):
-    """Unified simulation interface (implemented by MockManipulationEnv and LIBERO wrapper)."""
+    """Unified simulation / real-robot interface implemented by all VLA-Guard sandboxes."""
 
+    backend_name: str = "generic"
     action_dim: int = 4
     gripper_open_cmd: float = 1.0
     retreat_action_scale: float = 0.04
     reanchor_p_gain: float = 1.0
+
+    @property
+    def robot_spec(self) -> RobotSpec:
+        """Describe embodiment kinematics, control mode, cameras, and perturbation support."""
+        return RobotSpec(
+            name=self.backend_name,
+            control_mode=ControlMode.DELTA_EEF_OSC,
+            control_hz=20.0,
+            action_dim=self.action_dim,
+            arm_count=1,
+            gripper_indices=[-1],
+            gripper_open_val=self.gripper_open_cmd,
+            gripper_close_val=0.0 if self.gripper_open_cmd > 0 else 1.0,
+            retreat_action_scale=self.retreat_action_scale,
+            reanchor_p_gain=self.reanchor_p_gain,
+            camera_names=["overview", "wrist"],
+            supports_object_shift=False,
+            supports_gripper_slip=False,
+        )
 
     @abstractmethod
     def reset(self, task: str, seed: int = 0) -> Observation:
@@ -23,15 +53,17 @@ class BaseSandboxEnv(ABC):
 
     @abstractmethod
     def step(self, action: list[float]) -> tuple[Observation, bool, dict[str, object]]:
-        """Execute an action [dx, dy, dz, ..., gripper] and return (obs, done, info)."""
+        """Execute an action vector and return (obs, done, info)."""
 
-    @abstractmethod
     def apply_object_shift(self, delta_xyz: tuple[float, float, float]) -> None:
-        """Inject a mid-episode physical perturbation to the target object."""
+        """Optional hook to inject a mid-episode object shift (no-op if unsupported)."""
+        _ = delta_xyz
 
-    @abstractmethod
-    def force_gripper_slip(self) -> None:
-        """Simulate an unexpected mid-lift grasp slip."""
+    def force_gripper_slip(self) -> None:  # noqa: B027
+        """Optional hook to simulate a mid-lift grasp slip (no-op if unsupported)."""
+
+    def close(self) -> None:  # noqa: B027
+        """Release underlying simulator or hardware resources."""
 
 
 class MockManipulationEnv(BaseSandboxEnv):
@@ -39,6 +71,8 @@ class MockManipulationEnv(BaseSandboxEnv):
 
     Action convention: [dx, dy, dz, gripper_cmd] where gripper_cmd in [0.0 (closed), 1.0 (open)].
     """
+
+    backend_name: str = "mock"
 
     def __init__(self, image_size: int = 64, max_steps: int = 120) -> None:
         self.image_size = image_size
@@ -52,6 +86,24 @@ class MockManipulationEnv(BaseSandboxEnv):
         self._gripper_width = 1.0
         self._grasped = False
         self._unrecoverable = False
+
+    @property
+    def robot_spec(self) -> RobotSpec:
+        return RobotSpec(
+            name="mock_4dof_arm",
+            control_mode=ControlMode.DELTA_EEF_OSC,
+            control_hz=20.0,
+            action_dim=4,
+            arm_count=1,
+            gripper_indices=[-1],
+            gripper_open_val=1.0,
+            gripper_close_val=0.0,
+            retreat_action_scale=0.04,
+            reanchor_p_gain=1.0,
+            camera_names=["overview", "wrist"],
+            supports_object_shift=True,
+            supports_gripper_slip=True,
+        )
 
     def reset(self, task: str, seed: int = 0) -> Observation:
         self._rng = np.random.default_rng(seed)
@@ -137,13 +189,16 @@ class MockManipulationEnv(BaseSandboxEnv):
         return frame
 
     def _make_obs(self) -> Observation:
+        overview = self._render_synthetic_frame(wrist=False)
+        wrist = self._render_synthetic_frame(wrist=True)
         return Observation(
             step=self._step,
             instruction=self._task,
             ee_pos=(float(self._ee_pos[0]), float(self._ee_pos[1]), float(self._ee_pos[2])),
             gripper_width=float(self._gripper_width),
-            rgb_overview=self._render_synthetic_frame(wrist=False),
-            rgb_wrist=self._render_synthetic_frame(wrist=True),
+            rgb_overview=overview,
+            rgb_wrist=wrist,
+            images={"overview": overview, "wrist": wrist},
             metadata={
                 "obj_pos": self._obj_pos.tolist(),
                 "goal_pos": self._goal_pos.tolist(),

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from html import escape
 
-from vla_guard.schemas import ModeMetrics, VLMDiagnosis
+from vla_guard.schemas import ModeMetrics, RunManifest, VLMDiagnosis
 
 _MODE_LABELS = {
     "clean_baseline": "Exp 1 · Clean Baseline",
@@ -96,13 +96,40 @@ def _render_bars_and_table(metrics: list[ModeMetrics]) -> tuple[str, str, dict[s
 def render_html_report(
     metrics: list[ModeMetrics],
     title: str = "VLA-Guard · Benchmark & Ablation Report",
-    subtitle: str = (
-        "Phase 0/1/2/3 Benchmark Dashboard · SmolVLA + LIBERO OOD Stress & Closed-Loop Recovery"
-    ),
+    subtitle: str | None = None,
     repo_url: str = "https://github.com/dmj2002/vla-guard",
+    manifest: RunManifest | None = None,
 ) -> str:
     """Render a self-contained single-run static HTML page suitable for GitHub Pages."""
     bar_html, table_html, taxonomy_totals = _render_bars_and_table(metrics)
+    if subtitle is None:
+        if manifest is not None:
+            pol_lbl = manifest.model_id or manifest.policy_type
+            vlm_lbl = manifest.vlm_model or manifest.vlm_provider
+            subtitle = (
+                f"Backend: {manifest.env_backend} · Policy: {pol_lbl} · "
+                f"VLM: {vlm_lbl} · Control: {manifest.control_mode}"
+            )
+        else:
+            subtitle = (
+                "VLA-Guard Benchmark Dashboard · Multi-Env OOD Stress & Closed-Loop VLM Recovery"
+            )
+
+    manifest_chips_html = ""
+    if manifest is not None:
+        chips = [
+            ("Env", manifest.env_backend),
+            ("Suite", manifest.suite),
+            ("Policy", manifest.model_id or manifest.policy_type),
+            ("VLM", manifest.vlm_model or manifest.vlm_provider),
+            ("Control", f"{manifest.control_mode} ({manifest.action_dim}-DoF)"),
+        ]
+        chip_tags = "".join(
+            f'<span class="tag">{escape(k)}: <strong>{escape(v)}</strong></span>'
+            for k, v in chips
+            if v
+        )
+        manifest_chips_html = f'<div class="tags" style="margin:0 0 18px;">{chip_tags}</div>'
 
     ood = next((m for m in metrics if m.mode == "ood_no_guard"), None)
     ours = next((m for m in metrics if m.mode == "full_vla_guard"), None)
@@ -216,6 +243,7 @@ def render_html_report(
       <span class="badge">Embodied AI Portfolio · VLA-Guard Benchmark</span>
       <h1>{escape(title)}</h1>
       <p class="sub">{escape(subtitle)}</p>
+      {manifest_chips_html}
       <a class="btn" href="{escape(repo_url)}" target="_blank" rel="noopener">
         View Source on GitHub →
       </a>

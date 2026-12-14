@@ -1,0 +1,98 @@
+# ManiSkill3 + Generic LeRobot Policy (SmolVLA / ACT / Diffusion / Pi0) OOD Recovery Template
+# Install extras: `uv sync --extra sim-maniskill --extra policy-lerobot --extra server`
+# Run: `uv run vla-guard stress --config configs/maniskill_lerobot.yaml --reasoner openai_compatible`
+
+experiment_name: maniskill_lerobot_ood_recovery
+seed: 42
+backend: maniskill
+suite: maniskill3
+control_mode_str: pd_ee_delta_pose
+obs_mode: rgbd
+camera_resolution: 256
+max_steps: 250
+episodes_per_condition: 5
+output_dir: outputs/maniskill_lerobot_recovery
+guard_config: configs/recovery_fsm.yaml
+
+# Switch policy freely: smolvla | lerobot | act | diffusion | pi0 | pi0fast | vqbet
+policy: lerobot
+model_id: lerobot/smolvla_base
+device: cuda
+dtype: bfloat16
+policy_kwargs:
+  chunk_return_steps: 10
+
+tasks:
+  - PickCube-v1
+  - StackCube-v1
+  - PushCube-v1
+
+vlm_reasoner:
+  provider: openai_compatible
+  prompt_context: "ManiSkill3 tabletop robot arm manipulation benchmark."
+
+conditions:
+  - name: clean_baseline
+    guard_mode: disabled
+    perturbation:
+      enabled: false
+
+  - name: ood_no_guard
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.75
+        occlusion_prob: 1.0
+        occlusion_patch_ratio: 0.55
+        active_until_step: 45
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.08
+        active_until_step: 45
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+        domain: tabletop
+
+  - name: naive_retry
+    guard_mode: naive_retry
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.75
+        occlusion_prob: 1.0
+        occlusion_patch_ratio: 0.55
+        active_until_step: 45
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.08
+        active_until_step: 45
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+        domain: tabletop
+
+  - name: full_vla_guard
+    guard_mode: full_vla_guard
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.75
+        occlusion_prob: 1.0
+        occlusion_patch_ratio: 0.55
+        active_until_step: 45
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.08
+        active_until_step: 45
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+        domain: tabletop

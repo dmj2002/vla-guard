@@ -32,6 +32,7 @@ class RemotePolicyClient(BasePolicy):
         http_client: httpx.Client | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.timeout_seconds = timeout_seconds
         self.image_format = image_format
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(
@@ -46,33 +47,56 @@ class RemotePolicyClient(BasePolicy):
         if self._owns_client:
             self._client.close()
 
-    def health(self) -> HealthResponse:
-        resp = self._client.get("/health")
+    def _request_with_retry(self, method: str, path: str, **kwargs: object) -> httpx.Response:
+        """Send an HTTP request, transparently recovering from stale keep-alive disconnects."""
+        try:
+            resp = self._client.request(method, path, **kwargs)
+        except httpx.RemoteProtocolError:
+            if not self._owns_client:
+                raise
+            self._client.close()
+            self._client = httpx.Client(
+                base_url=self.base_url,
+                timeout=self.timeout_seconds,
+            )
+            resp = self._client.request(method, path, **kwargs)
         resp.raise_for_status()
+        return resp
+
+    def health(self) -> HealthResponse:
+        resp = self._request_with_retry("GET", "/health")
         return HealthResponse.model_validate(resp.json())
 
     def reset(self) -> None:
         self._queue.clear()
-        resp = self._client.post("/reset")
-        resp.raise_for_status()
+        self._request_with_retry("POST", "/reset")
 
     def flush_chunks(self) -> None:
         """Clear client action queue AND reset server-side VLA chunk history on recovery."""
         self.reset()
 
     def predict_chunk(self, obs: Observation, instruction: str) -> ActionChunk:
+        images_b64 = {
+            cam: encoded
+            for cam, frame in obs.all_images().items()
+            if (encoded := encode_rgb_b64(frame, fmt=self.image_format)) is not None
+        }
         payload = PredictRequest(
             step=obs.step,
             instruction=instruction,
             ee_pos=obs.ee_pos,
+            ee_ori=obs.ee_ori,
+            qpos=obs.qpos,
             gripper_width=obs.gripper_width,
-            rgb_overview_b64=encode_rgb_b64(obs.rgb_overview, fmt=self.image_format),
-            rgb_wrist_b64=encode_rgb_b64(obs.rgb_wrist, fmt=self.image_format),
+            rgb_overview_b64=images_b64.get("overview")
+            or encode_rgb_b64(obs.rgb_overview, fmt=self.image_format),
+            rgb_wrist_b64=images_b64.get("wrist")
+            or encode_rgb_b64(obs.rgb_wrist, fmt=self.image_format),
+            images_b64=images_b64,
             metadata=obs.metadata,
         )
         t0 = time.perf_counter()
-        resp = self._client.post("/predict", json=payload.model_dump())
-        resp.raise_for_status()
+        resp = self._request_with_retry("POST", "/predict", json=payload.model_dump())
         rtt_ms = (time.perf_counter() - t0) * 1000.0
         parsed = PredictResponse.model_validate(resp.json())
         self.last_server_latency_ms = parsed.server_latency_ms

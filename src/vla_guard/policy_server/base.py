@@ -12,7 +12,11 @@ from vla_guard.schemas import ActionChunk, Observation
 
 
 class BasePolicy(ABC):
-    """Protocol implemented by local adapters (SmolVLA, ACT) and remote C/S policy clients."""
+    """Protocol implemented by local adapters (LeRobot, OpenVLA, HTTP) and remote C/S clients."""
+
+    policy_type: str = "generic"
+    action_dim: int = 4
+    control_mode: str = "delta_eef_osc"
 
     @abstractmethod
     def reset(self) -> None:

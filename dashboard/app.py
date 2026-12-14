@@ -61,7 +61,7 @@ def _parse_cli_args() -> argparse.Namespace:
 
 
 def _format_run_label(run: ExperimentRun) -> str:
-    tag = "Real 3D LIBERO" if run.is_real_3d else ("VLM Smoke" if not run.metrics else "Mock CI")
+    tag = run.display_tag
     n_eps = len(run.episodes) or sum(m.num_episodes for m in run.metrics)
     return f"[{tag}] {run.name} ({n_eps} eps)"
 
@@ -377,6 +377,106 @@ def _render_vlm_inspector_tab(run: ExperimentRun) -> None:
             st.code(json.dumps(diag.model_dump(), indent=2), language="json")
 
 
+def _render_compare_tab(runs: list[ExperimentRun]) -> None:
+    comparable = [r for r in runs if r.metrics]
+    if len(comparable) < 1:
+        st.info("No runs with aggregated metrics found to compare.")
+        return
+
+    st.subheader("Cross-Model & Cross-Environment Comparison")
+    st.caption(
+        "Compare OOD degradation and VLA-Guard closed-loop recovery across different policies "
+        "(SmolVLA, ACT, Diffusion, Pi0, OpenVLA), simulation backends (LIBERO, ManiSkill3, "
+        "SimplerEnv, Gymnasium, ROS2), and VLM reasoners."
+    )
+
+    default_indices = list(range(min(4, len(comparable))))
+    chosen_indices = st.multiselect(
+        "Select Runs to Compare",
+        options=list(range(len(comparable))),
+        default=default_indices,
+        format_func=lambda i: _format_run_label(comparable[i]),
+    )
+    if not chosen_indices:
+        st.warning("Select at least one run to visualize.")
+        return
+
+    selected_runs = [comparable[i] for i in chosen_indices]
+
+    summary_rows: list[dict[str, object]] = []
+    chart_rows: list[dict[str, object]] = []
+    for r in selected_runs:
+        m_map = {m.mode: m for m in r.metrics}
+        clean_m = m_map.get("clean_baseline") or m_map.get("clean")
+        ood_m = m_map.get("ood_no_guard")
+        naive_m = m_map.get("naive_retry")
+        guard_m = m_map.get("full_vla_guard")
+        gain_pp = (
+            round((guard_m.success_rate - ood_m.success_rate) * 100.0, 1)
+            if (guard_m is not None and ood_m is not None)
+            else None
+        )
+        n_eps = len(r.episodes) or sum(m.num_episodes for m in r.metrics)
+        summary_rows.append(
+            {
+                "Run": r.name,
+                "Backend": r.env_backend,
+                "Policy": r.policy_label,
+                "VLM": r.vlm_label or "—",
+                "Control": r.manifest.control_mode if r.manifest else "delta_eef_osc",
+                "Episodes": n_eps,
+                "Clean SR (%)": (
+                    round(clean_m.success_rate * 100.0, 1) if clean_m is not None else None
+                ),
+                "OOD No-Guard (%)": (
+                    round(ood_m.success_rate * 100.0, 1) if ood_m is not None else None
+                ),
+                "Naive Retry (%)": (
+                    round(naive_m.success_rate * 100.0, 1) if naive_m is not None else None
+                ),
+                "Full VLA-Guard (%)": (
+                    round(guard_m.success_rate * 100.0, 1) if guard_m is not None else None
+                ),
+                "Guard Gain (pp)": gain_pp,
+                "VLM Calls/Ep": (round(guard_m.avg_vlm_calls, 2) if guard_m is not None else None),
+            }
+        )
+        run_short = f"{r.name} ({r.env_backend})"
+        for m in r.metrics:
+            chart_rows.append(
+                {
+                    "Run": run_short,
+                    "Mode": m.mode,
+                    "Success Rate (%)": round(m.success_rate * 100.0, 1),
+                    "Recovery Rate (%)": round(m.recovery_success_rate * 100.0, 1),
+                }
+            )
+
+    if chart_rows:
+        df_chart = pd.DataFrame(chart_rows)
+        fig = px.bar(
+            df_chart,
+            x="Mode",
+            y="Success Rate (%)",
+            color="Run",
+            barmode="group",
+            text="Success Rate (%)",
+            template="plotly_dark",
+        )
+        fig.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
+        fig.update_layout(
+            yaxis={"range": [0, 115], "title": "Success Rate (%)"},
+            xaxis={"title": ""},
+            height=400,
+            margin={"l": 20, "r": 20, "t": 30, "b": 40},
+            legend={"orientation": "h", "y": 1.12},
+        )
+        st.plotly_chart(fig, width="stretch")
+
+    st.subheader("Cross-Run Summary Table")
+    st.dataframe(pd.DataFrame(summary_rows), width="stretch", hide_index=True)
+
+
 def main() -> None:
     st.set_page_config(
         page_title="VLA-Guard · Telemetry & Recovery Dashboard",
@@ -410,6 +510,14 @@ def main() -> None:
 
         st.divider()
         st.markdown(f"**Directory:** `{run.path}`")
+        st.markdown(f"**Backend:** `{run.env_backend}`")
+        st.markdown(f"**Policy:** `{run.policy_label}`")
+        if run.vlm_label:
+            st.markdown(f"**VLM Reasoner:** `{run.vlm_label}`")
+        if run.manifest is not None:
+            st.markdown(
+                f"**Control:** `{run.manifest.control_mode}` (`{run.manifest.action_dim}`-DoF)"
+            )
         st.markdown(f"**Modes / Conditions:** `{len(run.metrics)}`")
         st.markdown(f"**Episodes Logged:** `{len(run.episodes)}`")
         st.markdown(f"**Recorded GIF Clips:** `{len(run.clips)}`")
@@ -420,12 +528,13 @@ def main() -> None:
             "[GitHub Pages Report](https://dmj2002.github.io/vla-guard/)"
         )
 
-    tab_overview, tab_taxonomy, tab_episodes, tab_vlm = st.tabs(
+    tab_overview, tab_taxonomy, tab_episodes, tab_vlm, tab_compare = st.tabs(
         [
             "📊 Overview & Benchmarks",
             "🧩 Failure Taxonomy",
             "🎬 Episodes & GIF Replay",
             "🧠 VLM Diagnosis Inspector",
+            "🔀 Multi-Model / Multi-Env Compare",
         ]
     )
 
@@ -437,6 +546,8 @@ def main() -> None:
         _render_episodes_tab(run, assets_dir=assets_dir)
     with tab_vlm:
         _render_vlm_inspector_tab(run)
+    with tab_compare:
+        _render_compare_tab(runs)
 
 
 if __name__ == "__main__":

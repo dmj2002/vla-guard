@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+
+class ControlMode(str, Enum):
+    """Low-level robot action representation used by sandbox envs and recovery controllers."""
+
+    DELTA_EEF_OSC = "delta_eef_osc"
+    ABS_EEF_POSE = "abs_eef_pose"
+    JOINT_POS = "joint_pos"
+    JOINT_DELTA = "joint_delta"
 
 
 class WatchdogTrigger(str, Enum):
-    """Fast-path kinematic or timing anomalies detected at control rate."""
+    """Fast-path kinematic, tracking, perception, or timing anomalies detected at control rate."""
 
     STAGNATION = "STAGNATION"
     OSCILLATION = "OSCILLATION"
     GRIPPER_SLIP = "GRIPPER_SLIP"
+    ACTION_MISMATCH = "ACTION_MISMATCH"
+    PERCEPTION_FAULT = "PERCEPTION_FAULT"
     TIMEOUT = "TIMEOUT"
 
 
@@ -37,6 +49,7 @@ class RecoveryPrimitive(str, Enum):
     RETREAT_AND_RETRY = "RETREAT_AND_RETRY"
     RE_PROMPT = "RE_PROMPT"
     MICRO_OFFSET_RETRY = "MICRO_OFFSET_RETRY"
+    VISUAL_SERVO_PREGRASP = "VISUAL_SERVO_PREGRASP"
     ABORT_SAFE = "ABORT_SAFE"
 
 
@@ -49,8 +62,42 @@ class FSMState(str, Enum):
     ABORTED_SAFE = "ABORTED_SAFE"
 
 
+class RobotSpec(BaseModel):
+    """Hardware / simulator embodiment contract exposed by every sandbox environment.
+
+    Decouples policy adapters, perturbation pipelines, kinematic watchdogs, and recovery
+    controllers from hardcoded single-arm Franka / LIBERO assumptions.
+    """
+
+    name: str = "generic_arm"
+    control_mode: ControlMode = ControlMode.DELTA_EEF_OSC
+    control_hz: float = Field(default=20.0, gt=0.0)
+    action_dim: int = Field(default=4, ge=1, le=32)
+    arm_count: int = Field(default=1, ge=1, le=2)
+    gripper_indices: list[int] = Field(default_factory=lambda: [-1])
+    gripper_open_val: float = 1.0
+    gripper_close_val: float = 0.0
+    retreat_action_scale: float = Field(default=0.04, gt=0.0)
+    reanchor_p_gain: float = Field(default=1.0, gt=0.0)
+    ori_p_gain: float = Field(default=2.5, gt=0.0)
+    ori_action_clip: float = Field(default=0.5, gt=0.0)
+    camera_names: list[str] = Field(default_factory=lambda: ["overview", "wrist"])
+    supports_object_shift: bool = False
+    supports_gripper_slip: bool = False
+
+    def resolved_gripper_indices(self, dim: int | None = None) -> set[int]:
+        """Resolve possibly negative gripper indices into canonical non-negative indices."""
+        n = dim if dim is not None else self.action_dim
+        resolved: set[int] = set()
+        for idx in self.gripper_indices:
+            pos = idx if idx >= 0 else n + idx
+            if 0 <= pos < n:
+                resolved.add(pos)
+        return resolved
+
+
 class Observation(BaseModel):
-    """Unified robot observation passed between sandbox, policy, and guard."""
+    """Unified multi-camera, multi-embodiment observation shared across sandbox, policy & guard."""
 
     step: int = Field(ge=0)
     instruction: str
@@ -58,7 +105,47 @@ class Observation(BaseModel):
     gripper_width: float = Field(ge=0.0, le=1.0)
     rgb_overview: Any = None
     rgb_wrist: Any = None
+    images: dict[str, Any] = Field(default_factory=dict)
+    ee_ori: tuple[float, float, float] | None = None
+    qpos: list[float] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _sync_cameras_and_pose(self) -> Observation:
+        merged = dict(self.images)
+        if self.rgb_overview is not None and "overview" not in merged:
+            merged["overview"] = self.rgb_overview
+        if self.rgb_wrist is not None and "wrist" not in merged:
+            merged["wrist"] = self.rgb_wrist
+
+        if self.rgb_overview is None and "overview" in merged:
+            self.rgb_overview = merged["overview"]
+        elif self.rgb_overview is None and merged:
+            first_key = next(iter(merged))
+            self.rgb_overview = merged[first_key]
+
+        if self.rgb_wrist is None and "wrist" in merged:
+            self.rgb_wrist = merged["wrist"]
+        self.images = merged
+
+        if self.ee_ori is None:
+            raw_state = self.metadata.get("state")
+            if isinstance(raw_state, list) and len(raw_state) >= 6:
+                self.ee_ori = (
+                    float(raw_state[3]),
+                    float(raw_state[4]),
+                    float(raw_state[5]),
+                )
+        return self
+
+    def all_images(self) -> dict[str, Any]:
+        """Return all non-None camera frames keyed by camera name."""
+        cams: dict[str, Any] = {k: v for k, v in self.images.items() if v is not None}
+        if self.rgb_overview is not None and "overview" not in cams:
+            cams["overview"] = self.rgb_overview
+        if self.rgb_wrist is not None and "wrist" not in cams:
+            cams["wrist"] = self.rgb_wrist
+        return cams
 
 
 class ActionChunk(BaseModel):
@@ -67,6 +154,41 @@ class ActionChunk(BaseModel):
     actions: list[list[float]]
     latency_ms: float = Field(default=0.0, ge=0.0)
     model_name: str = "unknown"
+
+
+class EnvSpec(BaseModel):
+    """Declarative environment specification for Env Registry instantiation."""
+
+    backend: str = "mock"
+    suite: str = ""
+    camera_resolution: int = 256
+    max_steps: int = 120
+    kwargs: dict[str, Any] = Field(default_factory=dict)
+
+
+class PolicySpec(BaseModel):
+    """Declarative policy specification for Policy Registry instantiation."""
+
+    policy_type: str = "mock"
+    model_id: str = ""
+    device: str = "cuda"
+    dtype: str = "bfloat16"
+    policy_url: str | None = None
+    kwargs: dict[str, Any] = Field(default_factory=dict)
+
+
+class VLMReasonerConfig(BaseModel):
+    """Declarative slow-path VLM reasoner configuration."""
+
+    provider: str = "mock_vlm"
+    model: str | None = None
+    base_url: str | None = None
+    timeout_seconds: float = Field(default=30.0, gt=0.0)
+    min_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
+    stream: bool | None = None
+    prompt_context: str = ""
+    load_in_4bit: bool = False
+    extra_body: dict[str, Any] = Field(default_factory=dict)
 
 
 class VisualPerturbationConfig(BaseModel):
@@ -78,6 +200,7 @@ class VisualPerturbationConfig(BaseModel):
     occlusion_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     occlusion_patch_ratio: float = Field(default=0.15, ge=0.05, le=0.95)
     active_until_step: int | None = Field(default=None, ge=1)
+    target_cameras: list[str] | None = None
 
 
 class ControlPerturbationConfig(BaseModel):
@@ -98,6 +221,9 @@ class PhysicalPerturbationConfig(BaseModel):
 class PromptPerturbationConfig(BaseModel):
     enabled: bool = False
     paraphrase_style: str = "noisy_colloquial"
+    domain: str = "generic"
+    custom_prefixes: list[str] = Field(default_factory=list)
+    custom_distractors: list[str] = Field(default_factory=list)
 
 
 class PerturbationConfig(BaseModel):
@@ -121,8 +247,25 @@ class VLMDiagnosis(BaseModel):
     root_cause: str
     recovery_primitive: RecoveryPrimitive
     refined_prompt: str | None = None
+    spatial_offset_xyz: tuple[float, float, float] | None = None
+    target_bbox_norm: list[float] | None = None
+    sub_goal_prompt: str | None = None
+    completed_subgoals: list[str] = Field(default_factory=list)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     latency_ms: float = Field(default=0.0, ge=0.0)
+
+
+class RecoveryAttemptRecord(BaseModel):
+    """One past recovery attempt stored in per-episode episodic memory for the slow-path VLM."""
+
+    attempt: int
+    step: int
+    trigger: str
+    ee_pos: tuple[float, float, float]
+    primitive: str
+    prompt_used: str
+    spatial_offset_xyz: tuple[float, float, float] | None = None
+    root_cause: str = ""
 
 
 class EpisodeSummary(BaseModel):
@@ -142,6 +285,11 @@ class EpisodeSummary(BaseModel):
     perturbation_events: list[str] = Field(default_factory=list)
     mean_policy_latency_ms: float = 0.0
     total_vlm_latency_ms: float = 0.0
+    env_backend: str = ""
+    suite: str = ""
+    policy_name: str = ""
+    vlm_model: str = ""
+    seed: int | None = None
 
 
 class StressConditionSpec(BaseModel):
@@ -164,3 +312,24 @@ class ModeMetrics(BaseModel):
     avg_vlm_calls: float
     mean_policy_latency_ms: float
     failure_taxonomy: dict[str, int] = Field(default_factory=dict)
+
+
+class RunManifest(BaseModel):
+    """Self-describing experiment metadata written to `run_manifest.json` for every run."""
+
+    experiment_name: str
+    env_backend: str = "mock"
+    suite: str = ""
+    policy_type: str = "mock"
+    model_id: str = ""
+    vlm_provider: str = "mock_vlm"
+    vlm_model: str = ""
+    control_mode: str = ControlMode.DELTA_EEF_OSC.value
+    action_dim: int = 4
+    arm_count: int = 1
+    hardware: str = ""
+    is_simulated_3d: bool = False
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    )
+    extra: dict[str, Any] = Field(default_factory=dict)

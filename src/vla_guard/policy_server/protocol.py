@@ -37,8 +37,10 @@ def decode_rgb_b64(payload: str | None) -> np.ndarray | None:
 class HealthResponse(BaseModel):
     status: str = "ok"
     policy_name: str
+    policy_type: str = "unknown"
     device: str = "cpu"
     action_dim: int = 4
+    control_mode: str = "delta_eef_osc"
     ready: bool = True
 
 
@@ -54,6 +56,9 @@ class PredictRequest(BaseModel):
     gripper_width: float = Field(ge=0.0, le=1.0)
     rgb_overview_b64: str | None = None
     rgb_wrist_b64: str | None = None
+    images_b64: dict[str, str] = Field(default_factory=dict)
+    ee_ori: tuple[float, float, float] | None = None
+    qpos: list[float] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
