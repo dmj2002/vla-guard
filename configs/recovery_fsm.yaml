@@ -30,6 +30,9 @@ watchdog:
   action_mismatch_window: 18
   action_mismatch_min_cmd_norm: 0.45
   action_mismatch_max_disp_per_step: 0.0005
+  enable_confinement_check: true
+  confinement_window: 52
+  confinement_max_bbox_diag: 0.055
 
 vlm_reasoner:
   provider: openai_compatible
@@ -49,6 +52,7 @@ recovery_fsm:
   reanchor_tolerance: 0.025
   max_spatial_offset: 0.12
   enable_multi_anchor_escalation: true
+  guard_premature_abort: true
   pregrasp_hover_clearance: 0.09
   joint_step_limit: 0.08
   joint_tolerance: 0.03

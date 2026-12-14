@@ -253,6 +253,7 @@ class VLMDiagnosis(BaseModel):
     target_bbox_norm: list[float] | None = None
     sub_goal_prompt: str | None = None
     completed_subgoals: list[str] = Field(default_factory=list)
+    preserve_grasp: bool = False
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     latency_ms: float = Field(default=0.0, ge=0.0)
 

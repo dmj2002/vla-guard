@@ -30,11 +30,20 @@ class WatchdogConfig(BaseModel):
     action_mismatch_window: int = Field(default=18, ge=4)
     action_mismatch_min_cmd_norm: float = Field(default=0.45, gt=0.0)
     action_mismatch_max_disp_per_step: float = Field(default=0.0005, gt=0.0)
+    enable_confinement_check: bool = True
+    confinement_window: int = Field(default=52, ge=16)
+    confinement_seconds: float | None = Field(default=None, gt=0.0)
+    confinement_max_bbox_diag: float = Field(default=0.055, gt=0.0)
 
     def effective_window_size(self) -> int:
         if self.window_seconds is not None:
             return max(4, round(self.window_seconds * self.control_hz))
         return self.window_size
+
+    def effective_confinement_window(self) -> int:
+        if self.confinement_seconds is not None:
+            return max(16, round(self.confinement_seconds * self.control_hz))
+        return self.confinement_window
 
     def effective_cooldown_steps(self) -> int:
         if self.cooldown_seconds is not None:
@@ -54,10 +63,14 @@ class KinematicWatchdog:
         self.config = config or WatchdogConfig()
         self.max_steps = max_steps
         self._window = self.config.effective_window_size()
+        self._confinement_window = self.config.effective_confinement_window()
         self._cooldown = self.config.effective_cooldown_steps()
         self._ee_history: deque[np.ndarray] = deque(maxlen=self._window)
         self._qpos_history: deque[np.ndarray] = deque(maxlen=self._window)
         self._gripper_history: deque[float] = deque(maxlen=self._window)
+        self._long_ee_history: deque[np.ndarray] = deque(maxlen=self._confinement_window)
+        self._long_qpos_history: deque[np.ndarray] = deque(maxlen=self._confinement_window)
+        self._long_gripper_history: deque[float] = deque(maxlen=self._confinement_window)
         self._cmd_norm_history: deque[float] = deque(maxlen=self.config.action_mismatch_window)
         self._step_disp_history: deque[float] = deque(maxlen=self.config.action_mismatch_window)
         self._last_alert_step: int = -10_000
@@ -71,6 +84,9 @@ class KinematicWatchdog:
         self._ee_history.clear()
         self._qpos_history.clear()
         self._gripper_history.clear()
+        self._long_ee_history.clear()
+        self._long_qpos_history.clear()
+        self._long_gripper_history.clear()
         self._cmd_norm_history.clear()
         self._step_disp_history.clear()
         self._last_alert_step = -10_000
@@ -83,6 +99,9 @@ class KinematicWatchdog:
         self._ee_history.clear()
         self._qpos_history.clear()
         self._gripper_history.clear()
+        self._long_ee_history.clear()
+        self._long_qpos_history.clear()
+        self._long_gripper_history.clear()
         self._cmd_norm_history.clear()
         self._step_disp_history.clear()
         self._had_object_grip = False
@@ -103,9 +122,13 @@ class KinematicWatchdog:
                 self._cmd_norm_history.append(cmd_norm)
                 self._step_disp_history.append(step_disp)
         self._ee_history.append(ee)
+        self._long_ee_history.append(ee)
         if obs.qpos is not None and len(obs.qpos) > 0:
-            self._qpos_history.append(np.asarray(obs.qpos, dtype=np.float64))
+            q_arr = np.asarray(obs.qpos, dtype=np.float64)
+            self._qpos_history.append(q_arr)
+            self._long_qpos_history.append(q_arr)
         self._gripper_history.append(obs.gripper_width)
+        self._long_gripper_history.append(obs.gripper_width)
         self._min_z_seen = min(self._min_z_seen, float(ee[2]))
 
         was_holding = self._had_object_grip
@@ -242,6 +265,35 @@ class KinematicWatchdog:
                     f"< threshold {self.config.stagnation_min_displacement:.4f}m."
                 ),
             )
+
+        # 3b. Medium-horizon workspace confinement (catches slow hovering/wandering before timeout)
+        if (
+            self.config.enable_confinement_check
+            and len(self._long_ee_history) >= self._confinement_window
+        ):
+            long_pts = np.stack(list(self._long_ee_history), axis=0)
+            bbox_diag = float(np.linalg.norm(np.max(long_pts, axis=0) - np.min(long_pts, axis=0)))
+            long_g = list(self._long_gripper_history)
+            long_grip_transition = (max(long_g) - min(long_g)) > 0.25
+            long_joints_moving = False
+            if len(self._long_qpos_history) >= self._confinement_window:
+                long_q = np.stack(list(self._long_qpos_history), axis=0)
+                q_diag = float(np.linalg.norm(np.max(long_q, axis=0) - np.min(long_q, axis=0)))
+                long_joints_moving = q_diag >= self.config.joint_stagnation_min_norm * 2.5
+            if (
+                bbox_diag < self.config.confinement_max_bbox_diag
+                and not long_joints_moving
+                and not long_grip_transition
+            ):
+                return self._emit(
+                    step=obs.step,
+                    trigger=WatchdogTrigger.STAGNATION,
+                    score=bbox_diag,
+                    details=(
+                        f"Medium-horizon workspace confinement: EE stayed within {bbox_diag:.4f}m "
+                        f"3D bbox over {self._confinement_window} steps (hover/slow-drift stall)."
+                    ),
+                )
 
         # 4. Per-attempt progress timeout check (measured relative to last recovery start)
         attempt_elapsed = obs.step - self._attempt_start_step

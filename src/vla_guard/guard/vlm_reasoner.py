@@ -55,9 +55,14 @@ Guidelines:
   PERMANENTLY completed even after opening the gripper (e.g. first object already resting inside
   the basket, or drawer already open), list it in "completed_subgoals" and set "sub_goal_prompt"
   to ONLY the remaining standalone stage (naming the explicit object, NEVER "place it...").
-  NEVER mark "pick up X" as completed because recovery opens the gripper and releases any held item.
-- Choose "ABORT_SAFE" ONLY if the target object clearly fell out of reach, sensors failed
-  permanently, or repeated attempts are physically unrecoverable.
+  NEVER mark "pick up X" as completed because open-gripper recovery releases any held item.
+- GRASP-PRESERVING LOCAL UNSTICK: If gripper_state is HOLDING_OBJECT and the arm collided with
+  a basket rim, drawer edge, or mug handle while placing (failure_type=COLLISION_STUCK),
+  set "preserve_grasp": true and choose "MICRO_OFFSET_RETRY" with a small upward/lateral
+  "spatial_offset_xyz" (e.g. [0.0, 0.0, 0.08]) so the robot lifts free WITHOUT dropping the object!
+- Choose "ABORT_SAFE" ONLY if the target object clearly fell off the table out of reach or
+  sensors failed permanently (failure_type="UNRECOVERABLE"). NEVER choose "ABORT_SAFE" for a
+  recoverable collision or grasp miss while target objects remain on the table!
 - Choose "CONTINUE" ONLY if the robot is clearly succeeding normally (false alarm).
 
 Respond ONLY with a valid JSON object matching this exact schema:
@@ -72,6 +77,7 @@ Respond ONLY with a valid JSON object matching this exact schema:
   "target_bbox_norm": [ymin, xmin, ymax, xmax] or null,
   "sub_goal_prompt": "<remaining uncompleted stage instruction or null>",
   "completed_subgoals": ["<completed stage description>"],
+  "preserve_grasp": false,
   "confidence": 0.0 to 1.0
 }"""
 
@@ -167,18 +173,139 @@ CRITICAL LEXICAL RULE:
 - Return ONLY the single cleaned lowercase command string (no quotes, no JSON, no punctuation)."""
 
 
+_FAILURE_TYPE_ALIASES: dict[str, str] = {
+    "NONE": "NONE",
+    "NO_FAILURE": "NONE",
+    "FALSE_ALARM": "NONE",
+    "GRASP_MISS": "GRASP_MISS",
+    "MISSED_GRASP": "GRASP_MISS",
+    "GRASP_FAILURE": "GRASP_MISS",
+    "SLIP": "SLIP_DROP",
+    "DROP": "SLIP_DROP",
+    "SLIP_DROP": "SLIP_DROP",
+    "GRIPPER_SLIP": "SLIP_DROP",
+    "COLLISION": "COLLISION_STUCK",
+    "STUCK": "COLLISION_STUCK",
+    "STAGNATION": "COLLISION_STUCK",
+    "COLLISION_STUCK": "COLLISION_STUCK",
+    "OSCILLATION": "OSCILLATION_LOOP",
+    "OSCILLATION_LOOP": "OSCILLATION_LOOP",
+    "WRONG_OBJECT": "WRONG_OBJECT",
+    "TIMEOUT": "INCOMPLETE_TIMEOUT",
+    "INCOMPLETE_TIMEOUT": "INCOMPLETE_TIMEOUT",
+    "UNRECOVERABLE": "UNRECOVERABLE",
+}
+
+_PRIMITIVE_ALIASES: dict[str, str] = {
+    "CONTINUE": "CONTINUE",
+    "RETREAT": "RETREAT_AND_RETRY",
+    "RETRY": "RETREAT_AND_RETRY",
+    "RETREAT_AND_RETRY": "RETREAT_AND_RETRY",
+    "RE_PROMPT": "RE_PROMPT",
+    "REPROMPT": "RE_PROMPT",
+    "OFFSET_RETRY": "MICRO_OFFSET_RETRY",
+    "MICRO_OFFSET": "MICRO_OFFSET_RETRY",
+    "MICRO_OFFSET_RETRY": "MICRO_OFFSET_RETRY",
+    "LOCAL_UNSTICK": "MICRO_OFFSET_RETRY",
+    "VISUAL_SERVO": "VISUAL_SERVO_PREGRASP",
+    "PREGRASP": "VISUAL_SERVO_PREGRASP",
+    "VISUAL_SERVO_PREGRASP": "VISUAL_SERVO_PREGRASP",
+    "ABORT": "ABORT_SAFE",
+    "ABORT_SAFE": "ABORT_SAFE",
+}
+
+
+def _normalize_vlm_payload(raw: dict[str, Any]) -> dict[str, Any]:
+    """Coerce common LLM JSON formatting quirks so valid diagnoses never trigger ValidationError."""
+    data = dict(raw)
+    ft = str(data.get("failure_type", "GRASP_MISS")).strip().upper().replace(" ", "_")
+    data["failure_type"] = _FAILURE_TYPE_ALIASES.get(ft, "GRASP_MISS")
+
+    rp = str(data.get("recovery_primitive", "RETREAT_AND_RETRY")).strip().upper().replace(" ", "_")
+    data["recovery_primitive"] = _PRIMITIVE_ALIASES.get(rp, "RETREAT_AND_RETRY")
+
+    if "failure_detected" not in data:
+        data["failure_detected"] = data["failure_type"] != "NONE"
+    if not data.get("root_cause"):
+        data["root_cause"] = f"Detected {data['failure_type']}."
+
+    # Normalize completed_subgoals (null -> [], str -> [str])
+    completed = data.get("completed_subgoals")
+    if completed is None:
+        data["completed_subgoals"] = []
+    elif isinstance(completed, str):
+        data["completed_subgoals"] = [completed] if completed.strip() else []
+    elif isinstance(completed, list):
+        data["completed_subgoals"] = [str(x).strip() for x in completed if str(x).strip()]
+    else:
+        data["completed_subgoals"] = []
+
+    # Normalize spatial_offset_xyz (handle dict, wrong length, or "null")
+    off = data.get("spatial_offset_xyz")
+    if isinstance(off, dict):
+        try:
+            data["spatial_offset_xyz"] = (
+                float(off.get("dx", off.get("x", 0.0))),
+                float(off.get("dy", off.get("y", 0.0))),
+                float(off.get("dz", off.get("z", 0.0))),
+            )
+        except (TypeError, ValueError):
+            data["spatial_offset_xyz"] = None
+    elif isinstance(off, (list, tuple)) and len(off) == 3:
+        try:
+            data["spatial_offset_xyz"] = (float(off[0]), float(off[1]), float(off[2]))
+        except (TypeError, ValueError):
+            data["spatial_offset_xyz"] = None
+    else:
+        data["spatial_offset_xyz"] = None
+
+    # Normalize target_bbox_norm (must be 2 or 4 numeric values)
+    bbox = data.get("target_bbox_norm")
+    if isinstance(bbox, (list, tuple)) and len(bbox) in (2, 4):
+        try:
+            data["target_bbox_norm"] = [float(v) for v in bbox]
+        except (TypeError, ValueError):
+            data["target_bbox_norm"] = None
+    else:
+        data["target_bbox_norm"] = None
+
+    # Normalize confidence (support percentage 0..100 or out-of-range floats)
+    try:
+        conf = float(data.get("confidence", 0.8))
+        if conf > 1.0:
+            conf = conf / 100.0
+        data["confidence"] = float(np.clip(conf, 0.0, 1.0))
+    except (TypeError, ValueError):
+        data["confidence"] = 0.8
+
+    data["preserve_grasp"] = bool(data.get("preserve_grasp", False))
+    for key in ("refined_prompt", "sub_goal_prompt"):
+        val = data.get(key)
+        if not isinstance(val, str) or not val.strip() or val.strip().lower() in ("null", "none"):
+            data[key] = None
+    return data
+
+
 def _build_user_text(
     instruction: str,
     alert: WatchdogAlert,
     current_obs: Observation,
     attempt_history: list[RecoveryAttemptRecord] | None = None,
 ) -> str:
+    gw = current_obs.gripper_width
+    if 0.08 < gw < 0.80:
+        grip_state = "HOLDING_OBJECT"
+    elif gw >= 0.80:
+        grip_state = "OPEN_EMPTY"
+    else:
+        grip_state = "CLOSED_EMPTY"
+
     lines = [
         f"Task instruction: {instruction}",
         f"Watchdog alert: {alert.trigger.value} at step {alert.step} ({alert.details})",
         (
             f"Current EE pos: {[round(x, 3) for x in current_obs.ee_pos]}, "
-            f"gripper_width: {current_obs.gripper_width:.2f}"
+            f"gripper_width: {gw:.2f} (gripper_state={grip_state})"
         ),
     ]
     if attempt_history:
@@ -359,8 +486,8 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         api_key: str | None = None,
         model: str | None = None,
         timeout_seconds: float = 30.0,
-        max_retries: int = 1,
-        retry_backoff_seconds: float = 0.8,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.6,
         stream: bool | None = None,
         prompt_context: str = "",
         extra_body: dict[str, Any] | None = None,
@@ -503,7 +630,7 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         for attempt in range(self.max_retries + 1):
             try:
                 raw_content = self._call_chat_completion(payload, timeout=self.timeout_seconds)
-                parsed = json.loads(_extract_json_block(raw_content))
+                parsed = _normalize_vlm_payload(json.loads(_extract_json_block(raw_content)))
                 diagnosis = _postprocess_diagnosis(VLMDiagnosis.model_validate(parsed), instruction)
                 break
             except Exception as exc:
@@ -653,7 +780,7 @@ class LocalHFVLMReasoner(BaseVLMReasoner):
 
         try:
             raw_content = self._generate_raw(grid, sys_prompt, user_text)
-            parsed = json.loads(_extract_json_block(raw_content))
+            parsed = _normalize_vlm_payload(json.loads(_extract_json_block(raw_content)))
             diagnosis = _postprocess_diagnosis(VLMDiagnosis.model_validate(parsed), instruction)
         except Exception as exc:
             diagnosis = VLMDiagnosis(

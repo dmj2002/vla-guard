@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from vla_guard.schemas import (
     ControlMode,
+    FailureType,
     FSMState,
     Observation,
     RecoveryPrimitive,
@@ -70,9 +71,11 @@ class RecoveryConfig(BaseModel):
     control_mode: ControlMode = ControlMode.DELTA_EEF_OSC
     action_dim: int = Field(default=4, ge=1, le=32)
     gripper_open_cmd: float = Field(default=1.0, ge=-1.0, le=1.0)
+    gripper_close_cmd: float = Field(default=0.0, ge=-1.0, le=1.0)
     gripper_indices: list[int] = Field(default_factory=lambda: [-1])
     max_spatial_offset: float = Field(default=0.12, gt=0.0)
     enable_multi_anchor_escalation: bool = True
+    guard_premature_abort: bool = True
     pregrasp_hover_clearance: float = Field(default=0.09, gt=0.0)
     bbox_workspace_span_xy: tuple[float, float] = (0.28, 0.28)
 
@@ -89,6 +92,7 @@ class RecoveryConfig(BaseModel):
                 "control_mode": spec.control_mode,
                 "action_dim": spec.action_dim,
                 "gripper_open_cmd": spec.gripper_open_val,
+                "gripper_close_cmd": spec.gripper_close_val,
                 "gripper_indices": list(spec.gripper_indices),
                 "retreat_action_scale": spec.retreat_action_scale,
                 "reanchor_p_gain": spec.reanchor_p_gain,
@@ -126,6 +130,7 @@ class RecoveryFSM:
         self.home_ee_ori: np.ndarray | None = None
         self.home_qpos: np.ndarray | None = None
         self._target_ee_pos: np.ndarray | None = None
+        self._active_gripper_cmd: float = self.config.gripper_open_cmd
         self._recovery_actions: deque[list[float]] = deque()
         self._reanchor_remaining: int = 0
         self.should_flush_policy: bool = False
@@ -141,7 +146,7 @@ class RecoveryFSM:
 
     def _apply_open_grippers(self, action: list[float]) -> list[float]:
         for g_idx in self._resolved_gripper_indices():
-            action[g_idx] = self.config.gripper_open_cmd
+            action[g_idx] = self._active_gripper_cmd
         return action
 
     def reset(
@@ -162,6 +167,7 @@ class RecoveryFSM:
         )
         self.home_qpos = np.array(home_qpos, dtype=np.float64) if home_qpos else None
         self._target_ee_pos = self.home_ee_pos.copy() if self.home_ee_pos is not None else None
+        self._active_gripper_cmd = self.config.gripper_open_cmd
         self._recovery_actions.clear()
         self._reanchor_remaining = 0
         self.should_flush_policy = False
@@ -329,10 +335,20 @@ class RecoveryFSM:
             diagnosis.recovery_primitive == RecoveryPrimitive.ABORT_SAFE
             and self.config.abort_on_unrecoverable
         ):
-            self._recovery_actions.clear()
-            self._reanchor_remaining = 0
-            self.state = FSMState.ABORTED_SAFE
-            return self.state
+            truly_unrecoverable = (
+                not self.config.guard_premature_abort
+                or diagnosis.failure_type == FailureType.UNRECOVERABLE
+                or self.retries_used >= self.config.max_retries_per_episode
+            )
+            if truly_unrecoverable:
+                self._recovery_actions.clear()
+                self._reanchor_remaining = 0
+                self.state = FSMState.ABORTED_SAFE
+                return self.state
+            # Downgrade premature ABORT_SAFE on recoverable collisions while retries remain
+            diagnosis = diagnosis.model_copy(
+                update={"recovery_primitive": RecoveryPrimitive.MICRO_OFFSET_RETRY}
+            )
 
         if self.retries_used >= self.config.max_retries_per_episode:
             self._recovery_actions.clear()
@@ -342,10 +358,24 @@ class RecoveryFSM:
 
         self.retries_used += 1
         self.should_flush_policy = self.config.flush_action_chunk_on_recovery
+
+        # Grasp-preserving local unstick: keep gripper closed and lift/clear locally when holding
+        holding_object = 0.08 < obs.gripper_width < 0.80
+        preserve_grasp = bool(
+            diagnosis.preserve_grasp
+            and holding_object
+            and self.retries_used <= 2
+            and diagnosis.failure_type == FailureType.COLLISION_STUCK
+        )
+        self._active_gripper_cmd = (
+            self.config.gripper_close_cmd if preserve_grasp else self.config.gripper_open_cmd
+        )
+
         # Guard: only switch to a standalone sub_goal_prompt (never a pronoun-dependent fragment
         # like "place it on the plate" that fails after open-gripper retreat releases held items!)
+        has_subgoal_trigger = bool(diagnosis.completed_subgoals) or self.retries_used >= 2
         valid_subgoal = (
-            bool(diagnosis.completed_subgoals)
+            has_subgoal_trigger
             and bool(diagnosis.sub_goal_prompt)
             and not any(
                 diagnosis.sub_goal_prompt.strip().lower().startswith(p)
@@ -368,7 +398,18 @@ class RecoveryFSM:
             self.state = FSMState.NORMAL
             return self.state
 
-        self._target_ee_pos = self._resolve_target_ee_pos(diagnosis, obs)
+        if preserve_grasp:
+            curr = np.asarray(obs.ee_pos, dtype=np.float64)
+            local_off = (
+                self._clamp_offset(diagnosis.spatial_offset_xyz)
+                if diagnosis.spatial_offset_xyz is not None
+                else np.array([0.0, 0.0, 0.08], dtype=np.float64)
+            )
+            local_target = curr + local_off
+            local_target[2] = max(float(local_target[2]), float(curr[2] + 0.08))
+            self._target_ee_pos = local_target
+        else:
+            self._target_ee_pos = self._resolve_target_ee_pos(diagnosis, obs)
 
         mode = self.config.control_mode
         if mode in (ControlMode.JOINT_POS, ControlMode.JOINT_DELTA):
@@ -414,7 +455,10 @@ class RecoveryFSM:
         )
         n_lift = (
             min(4, self.config.retreat_steps)
-            if diagnosis.recovery_primitive == RecoveryPrimitive.VISUAL_SERVO_PREGRASP
+            if (
+                preserve_grasp
+                or diagnosis.recovery_primitive == RecoveryPrimitive.VISUAL_SERVO_PREGRASP
+            )
             else self.config.retreat_steps
         )
         for _ in range(n_lift):
@@ -423,7 +467,8 @@ class RecoveryFSM:
                 step_action[2] = dz_cmd
             self._recovery_actions.append(self._apply_open_grippers(step_action))
         if self._target_ee_pos is not None:
-            self._reanchor_remaining = self._compute_reanchor_budget(obs)
+            budget = self._compute_reanchor_budget(obs)
+            self._reanchor_remaining = min(10, budget) if preserve_grasp else budget
         self.state = FSMState.RECOVERING
         return self.state
 

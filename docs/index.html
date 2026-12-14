@@ -133,14 +133,14 @@
   <div class="container">
     <header>
       <span class="badge">
-        VLA-Guard v2.1 · Multi-Env / Multi-VLA / Multi-VLM Closed-Loop Recovery
+        VLA-Guard v2.2 · Multi-Env / Multi-VLA / Multi-VLM Closed-Loop Recovery
       </span>
       <h1>VLA-Guard · Embodied AI OOD Stress-Test &amp; VLM Recovery</h1>
       <p class="sub">
-        Plugin-Driven OOD Stress-Testing Sandbox &amp; Proactive + Fast-Slow VLM Closed-Loop
-        Failure Recovery across <strong>LIBERO</strong>, <strong>ManiSkill3</strong>,
+        Plugin-Driven OOD Stress-Testing Sandbox &amp; Proactive + Multi-Scale Fast-Slow VLM
+        Closed-Loop Failure Recovery across <strong>LIBERO</strong>, <strong>ManiSkill3</strong>,
         <strong>SimplerEnv</strong>, <strong>Gymnasium</strong>, and <strong>ROS2</strong>
-        (verified on all 40 LIBERO tasks: <code>0.0% → 20.0% (v1) → 65.0% (v2.1)</code>).
+        (all 40 LIBERO tasks: <code>0.0% → 20.0% (v1) → 65.0% (v2.1) → 72.5% (v2.2)</code>).
       </p>
       <div class="nav-row">
         <a class="btn btn-primary" href="https://github.com/dmj2002/vla-guard" target="_blank" rel="noopener">
@@ -159,8 +159,8 @@
     <section class="kpis">
       <div class="card">
         <div class="kpi-label">Real 3D Recovery Gain</div>
-        <div class="kpi-val" style="color:#34d399;">+65.0 pp</div>
-        <div class="kpi-sub">0.0% → 65.0% live VLM (1.77 calls/ep)</div>
+        <div class="kpi-val" style="color:#34d399;">+72.5 pp</div>
+        <div class="kpi-sub">0.0% → 72.5% live VLM (1.90 calls/ep)</div>
       </div>
       <div class="card">
         <div class="kpi-label">4D OOD Degradation Span</div>
@@ -251,9 +251,9 @@
       <p class="sec-desc">
         Transient camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite.
         Naive Watchdog retry without VLM achieves <strong>2.5%</strong>,
-        while Full VLA-Guard achieves <strong>65.0%</strong> success with only
-        <strong>1.77</strong> VLM calls per episode
-        (Exact McNemar <code>p = 2.98e-8</code> vs No-Guard, <code>p = 1.21e-4</code> vs v1).
+        while Full VLA-Guard achieves <strong>72.5%</strong> success with only
+        <strong>1.90</strong> VLM calls per episode
+        (Exact McNemar <code>p = 3.73e-9</code> vs No-Guard, <code>p = 1.94e-5</code> vs v1).
       </p>
       
             <div class="bar-item">
@@ -298,11 +298,11 @@
             
             <div class="bar-item">
               <div class="bar-meta">
-                <span>Exp 4b · VLA-Guard v2.1 (Phase B Full)</span>
-                <strong>65.0%</strong>
+                <span>Exp 4b · VLA-Guard v2.2 (Enhanced Fast-Slow)</span>
+                <strong>72.5%</strong>
               </div>
               <div class="bar-track">
-                <div class="bar-fill" style="width:65.0%; background:#34d399;"></div>
+                <div class="bar-fill" style="width:72.5%; background:#34d399;"></div>
               </div>
             </div>
             
@@ -384,18 +384,18 @@
             </tr>
             
             <tr>
-              <td><strong>Exp 4b · VLA-Guard v2.1 (Phase B Full)</strong></td>
+              <td><strong>Exp 4b · VLA-Guard v2.2 (Enhanced Fast-Slow)</strong></td>
               <td>40</td>
               <td>
                 <span class="pill" style="border-color:#34d399; color:#34d399;">
-                  65.0%
+                  72.5%
                 </span>
               </td>
-              <td>30.0%</td>
+              <td>50.0%</td>
               <td>2.5%</td>
-              <td>278.9</td>
-              <td>958.1 ms</td>
-              <td>1.77</td>
+              <td>269.4</td>
+              <td>874.9 ms</td>
+              <td>1.90</td>
             </tr>
             
           </tbody>
@@ -405,7 +405,7 @@
       
             <div style="margin-top:20px;">
               <div class="kpi-label" style="margin-bottom:8px;">
-                Per-Suite Full 40-Task Breakdown (VLA-Guard v1 vs v2.1 Phase B)
+                Per-Suite Full 40-Task Breakdown (VLA-Guard v1 vs v2.2 Fast-Slow)
               </div>
               <div style="overflow-x:auto;">
                 <table>
@@ -415,7 +415,7 @@
                       <th>Clean Baseline</th>
                       <th>OOD No-Guard</th>
                       <th>VLA-Guard v1</th>
-                      <th>VLA-Guard v2.1</th>
+                      <th>VLA-Guard v2.2</th>
                       <th>Gain vs v1</th>
                       <th>VLM Calls/Ep</th>
                     </tr>
@@ -429,11 +429,11 @@
                   <td>30.0% (3/10)</td>
                   <td>
                     <span class="pill" style="border-color:#34d399; color:#34d399;">
-                      70.0% (7/10)
+                      80.0% (8/10)
                     </span>
                   </td>
-                  <td><strong style="color:#34d399;">+40.0 pp</strong></td>
-                  <td>1.30</td>
+                  <td><strong style="color:#34d399;">+50.0 pp</strong></td>
+                  <td>1.40</td>
                 </tr>
                 
                 <tr>
@@ -461,7 +461,7 @@
                     </span>
                   </td>
                   <td><strong style="color:#34d399;">+50.0 pp</strong></td>
-                  <td>1.80</td>
+                  <td>2.00</td>
                 </tr>
                 
                 <tr>
@@ -471,11 +471,11 @@
                   <td>30.0% (3/10)</td>
                   <td>
                     <span class="pill" style="border-color:#34d399; color:#34d399;">
-                      50.0% (5/10)
+                      70.0% (7/10)
                     </span>
                   </td>
-                  <td><strong style="color:#34d399;">+20.0 pp</strong></td>
-                  <td>2.30</td>
+                  <td><strong style="color:#34d399;">+40.0 pp</strong></td>
+                  <td>2.50</td>
                 </tr>
                 
                   </tbody>
@@ -581,6 +581,7 @@
   &quot;target_bbox_norm&quot;: null,
   &quot;sub_goal_prompt&quot;: null,
   &quot;completed_subgoals&quot;: [],
+  &quot;preserve_grasp&quot;: false,
   &quot;confidence&quot;: 0.95,
   &quot;latency_ms&quot;: 2366.81
 }</pre>
@@ -959,8 +960,8 @@ uv run vla-guard list-plugins
 # 2. Launch 5-tab interactive Streamlit dashboard (with Multi-Model / Multi-Env Compare)
 uv run vla-guard dashboard
 
-# 3. Reproduce full 40-task real 3D LIBERO v2.1 ablation on Linux / WSL2 GPU
-VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v2.yaml   bash scripts/run_full40_ablation_libero.sh</pre>
+# 3. Reproduce full 40-task real 3D LIBERO v2.2 ablation on Linux / WSL2 GPU
+VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v22.yaml   bash scripts/run_full40_ablation_libero.sh</pre>
     </section>
 
     <footer>

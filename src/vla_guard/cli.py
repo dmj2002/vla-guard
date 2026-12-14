@@ -949,9 +949,9 @@ def report(
 @app.command()
 def portfolio(
     recovery_dir: Path = typer.Option(
-        Path("outputs/libero_full40_ablation_v2"),
+        Path("outputs/libero_full40_ablation_v22"),
         "--recovery-dir",
-        help="Primary recovery ablation output directory (v2.1 or Phase 3).",
+        help="Primary recovery ablation output directory (v2.2 / v2.1 / Phase 3).",
     ),
     v1_recovery_dir: Path = typer.Option(
         Path("outputs/libero_full40_ablation"),

@@ -15,31 +15,32 @@
 
 通过本项目解耦式 Client-Server 策略服务（服务端 10 步 Action Chunk 批量返回），已在单卡笔记本 **NVIDIA RTX 2050（4 GB 显存）+ WSL2 Ubuntu 22.04** 上累计完成 **100+ 回合真实 3D 评测**（`MUJOCO_GL=osmesa` + `bfloat16`，**峰值显存仅 925 MiB**）：
 
-### 1. 全量 40 任务 跨 Suite 真实 3D 闭环自恢复消融（全部 4 大 LIBERO 套件，v1 vs v2.1 共 200 回合）
+### 1. 全量 40 任务 跨 Suite 真实 3D 闭环自恢复消融（全部 4 大 LIBERO 套件，v1 / v2.1 / v2.2 共 240 回合）
 
-在全部 **4 大标准 LIBERO 套件共 40 个任务**（`libero_spatial` / `libero_object` / `libero_goal` / `libero_10` 长程双阶段）上，统一注入瞬态镜头黑屏遮挡 + 控制冲击（第 0–55 步）+ 干扰从句指令改写，并接入实时流式 **`qwen3.8-omni-flash`**（WSL2 + RTX 2060 Max-Q，`bfloat16`，`MUJOCO_GL=osmesa`）：
+在全部 **4 大标准 LIBERO 套件共 40 个任务**（`libero_spatial` / `libero_object` / `libero_goal` / `libero_10` 长程双阶段）上，统一注入瞬态镜头黑屏遮挡 + 控制冲击（第 0–55 步）+ 干扰从句指令改写，并接入实时流式 **`qwen3.8-omni-flash`**（WSL2 + RTX 2060 Max-Q，`bfloat16`，`MUJOCO_GL=osmesa`，v2.2 **0/36 次 VLM 回退**）：
 
-| 消融实验组（全量 40 任务汇总） | 回合数 | 总成功率 | 相对 Clean 恢复率 | 安全停机 (Abort) | 平均步数 | 告警/回合 | VLM 调用/回合 |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Exp 1 · `clean_baseline`**（无扰动基线） | 40 | **77.5% (31/40)** | 100.0% | 0.0% | 213.0 | 0.00 | 0.00 |
-| **Exp 2 · `ood_no_guard`**（OOD 无监控恢复） | 40 | **0.0% (0/40)** | 0.0% | 0.0% | 415.0 | 0.00 | 0.00 |
-| **Exp 3 · `naive_retry`**（仅 Watchdog 盲目 $SO(3)$ 复位，无 VLM） | 40 | **2.5% (1/40)** | 3.2% | 15.0% | 391.2 | 2.20 | 0.00 |
-| **Exp 4a · `VLA-Guard v1`**（被动 Watchdog + VLM + $SO(3)$ 复位） | 40 | **20.0% (8/40)** | 25.8% | 7.5% | 372.1 | 1.90 | 1.90 |
-| **Exp 4b · `VLA-Guard v2.1`（Phase B 完整版）** *（`PerceptionGate` 前置视觉门控 + Step-0 VLM 指令接地与词汇锁定 + 校准后动作残差 Watchdog + 跨重试情景记忆与空间预抓取）* | 40 | **65.0% (26/40)** | **83.9%** | **2.5%** | **278.9** | **0.78** | **1.77** |
+| 消融实验组（全量 40 任务汇总） | 回合数 | 总成功率 | 相对 Clean 恢复率 | 中途闭环 RSR | 安全停机 | 平均步数 | 告警/回合 | VLM 调用/回合 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Exp 1 · `clean_baseline`**（无扰动基线） | 40 | **77.5% (31/40)** | 100.0% | — | 0.0% | 213.0 | 0.00 | 0.00 |
+| **Exp 2 · `ood_no_guard`**（OOD 无监控恢复） | 40 | **0.0% (0/40)** | 0.0% | 0.0% | 0.0% | 415.0 | 0.00 | 0.00 |
+| **Exp 3 · `naive_retry`**（仅 Watchdog 盲目 $SO(3)$ 复位，无 VLM） | 40 | **2.5% (1/40)** | 3.2% | 2.5% | 15.0% | 391.2 | 2.20 | 0.00 |
+| **Exp 4a · `VLA-Guard v1`**（被动 Watchdog + VLM + $SO(3)$ 复位） | 40 | **20.0% (8/40)** | 25.8% | 20.0% | 7.5% | 372.1 | 1.90 | 1.90 |
+| **Exp 4b · `VLA-Guard v2.1`** *（`PerceptionGate` + Step-0 VLM 指令接地 + 残差 Watchdog + 空间预抓取）* | 40 | **65.0% (26/40)** | 83.9% | 30.0% | 2.5% | 278.9 | **0.78** | **1.77** |
+| **Exp 4c · `VLA-Guard v2.2`** *（+ 52 步多尺度禁锢 Watchdog + 强容错 VLM 归一化 + 保抓局部脱困 + 审慎安全中止）* | 40 | **72.5% (29/40)** | **93.5%** | **50.0%** | **2.5%** | **269.4** | 0.90 | 1.90 |
 
 **分 Suite 明细（每套件 10 任务）：**
 
-| LIBERO 套件 | `clean_baseline` | `ood_no_guard` | `naive_retry` | `VLA-Guard v1` | **`VLA-Guard v2.1`** | 相比 v1 提升 | 相比无保护提升 | VLM 调用/回合 |
+| LIBERO 套件 | `clean_baseline` | `ood_no_guard` | `naive_retry` | `VLA-Guard v1` | `VLA-Guard v2.1` | **`VLA-Guard v2.2`** | 相比 v1 提升 | VLM 调用/回合 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`libero_spatial`**（空间关系） | 70.0% (7/10) | 0.0% (0/10) | 10.0% (1/10) | 30.0% (3/10) | **70.0% (7/10)** | **+40.0 pp** | **+70.0 pp** | 1.30 |
-| **`libero_object`**（杂物入篮） | 80.0% (8/10) | 0.0% (0/10) | 0.0% (0/10) | 0.0% (0/10) | **70.0% (7/10)** | **+70.0 pp** | **+70.0 pp** | 1.70 |
-| **`libero_goal`**（多技能/铰接） | 100.0% (10/10) | 0.0% (0/10) | 0.0% (0/10) | 20.0% (2/10) | **70.0% (7/10)** | **+50.0 pp** | **+70.0 pp** | 1.80 |
-| **`libero_10`**（长程双阶段） | 60.0% (6/10) | 0.0% (0/10) | 0.0% (0/10) | 30.0% (3/10) | **50.0% (5/10)** | **+20.0 pp** | **+50.0 pp** | 2.30 |
+| **`libero_spatial`**（空间关系） | 70.0% (7/10) | 0.0% (0/10) | 10.0% (1/10) | 30.0% (3/10) | 70.0% (7/10) | **80.0% (8/10) ★** | **+50.0 pp** | 1.40 |
+| **`libero_object`**（杂物入篮） | 80.0% (8/10) | 0.0% (0/10) | 0.0% (0/10) | 0.0% (0/10) | 70.0% (7/10) | **70.0% (7/10)** | **+70.0 pp** | 1.70 |
+| **`libero_goal`**（多技能/铰接） | 100.0% (10/10) | 0.0% (0/10) | 0.0% (0/10) | 20.0% (2/10) | 70.0% (7/10) | **70.0% (7/10)** | **+50.0 pp** | 2.00 |
+| **`libero_10`**（长程双阶段） | 60.0% (6/10) | 0.0% (0/10) | 0.0% (0/10) | 30.0% (3/10) | 50.0% (5/10) | **70.0% (7/10) ★** | **+40.0 pp** | 2.50 |
 
-> **统计显著性与机制归因（200 真实 3D 回合）**：
-> * 在配对 Exact McNemar 检验下，**`VLA-Guard v2.1`** 相对 `ood_no_guard`（26/40 vs 0/40，**$p = 2.98 \times 10^{-8}$**）、`naive_retry`（26/40 vs 1/40，**$p = 5.96 \times 10^{-8}$**）以及 **`VLA-Guard v1`**（26/40 vs 8/40，**3.25× 成功率，$p = 1.21 \times 10^{-4}$**）均具极高统计显著性；在全 40 任务上恢复了 **83.9%** 的无扰动上限（26/31），平均步数缩短 **93 步**（372.1 → 278.9），告警次数下降 **2.4×**（1.90 → 0.78）。
-> * **主动防护 + 被动闭环协同效应**：26 个成功任务中，**20 个**由前端 `PerceptionGate`（0–55 步黑屏期间安全 `HOLD_IN_PLACE` 互锁 + 在线曝光恢复）与 Step-0 VLM 指令接地（配合 `PromptGuard` 实现 **0% 词汇幻觉漂移**）主动阻断 OOD 失控；其余 **6 个**（含 `libero_object` 的字母汤、奶酪盒、烧烤酱、黄油 4 题与 `libero_goal` 的开抽屉放碗、开炉灶 2 题）在执行中途发生真实抓取失败/卡死，最终由校准后的 Watchdog + 跨重试情景记忆 VLM + 自适应 $SO(3)$ / 空间预抓取恢复成功。
-> * **攻克 `libero_object`（0% → 70%）**：通过前端视觉门控阻断前期漂移、放宽自适应复位步数上限（`max_reanchor_steps=32`）并用 `verify_and_project_refined_prompt` 彻底消除 VLM 词汇外扩（如把 `salad dressing` 改成 `salad dressing bottle`），将 `libero_object` 从 **0/10 拉升至 7/10（+70.0 pp）**。
+> **统计显著性与快慢协同机制归因（240 真实 3D 回合）**：
+> * 在配对 Exact McNemar 检验下，**`VLA-Guard v2.2`** 相对 `ood_no_guard`（29/40 vs 0/40，**$p = 3.73 \times 10^{-9}$**）、`naive_retry`（29/40 vs 1/40，**$p = 7.45 \times 10^{-9}$**）以及 **`VLA-Guard v1`**（29/40 vs 8/40，**3.63× 成功率，$p = 1.94 \times 10^{-5}$**）均具极高统计显著性；在全 40 任务上恢复了 **93.5%** 的无扰动上限（29/31），并在 **`libero_spatial`（80% vs 70%）与最难的长程双阶段 `libero_10`（70% vs 60%）上双双反超无扰动 Clean 基线 +10.0 pp**！
+> * **中途闭环自恢复率大幅跃升（`30.0% -> 50.0%` RSR）**：29 个成功任务中，**18 个**由前端 `PerceptionGate` + Step-0 VLM 指令接地主动阻断漂移；其余发生中途故障的 22 个回合中，有 **11 个（50.0%）** 由升级后的快慢闭环实时救回（含 `libero_10` 4 题长程双阶段任务）。
+> * **零回退解析 + 保抓局部脱困**：强容错 JSON 归一化 + 2 次退避重试将中途 VLM 回退率从 **19.4% (6/31) 压降至 0.0% (0/36)**；`preserve_grasp` 在 **18/36（50%）** 中途调用中触发闭爪局部脱困（不丢在手物体），52 步三维包围盒禁锢检测将慢漂悬停异常提前 ~100 步捕获。
 
 <p align="center">
   <img src="assets/libero_vla_guard_recovery.gif" alt="OOD 无保护失败 vs VLA-Guard 实时闭环自恢复 真实 3D 对比" width="540" />
@@ -193,8 +194,8 @@ bash scripts/run_phase3_recovery_libero.sh # 跑实时 VLM 闭环自恢复 4 组
 bash scripts/run_phase4_multisuites.sh     # 跑跨 Suite（libero_goal + libero_object）多技能实测
 bash scripts/run_phase5_full40_libero.sh   # 跑全量 40/40 标准 LIBERO Clean 基线（4 大 Suite 全覆盖）
 bash scripts/run_full40_ablation_libero.sh # 跑全量 40 任务 × 4 模式 v1 消融（160 回合）
-VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v2.yaml \
-  bash scripts/run_full40_ablation_libero.sh # 跑全量 40 任务 VLA-Guard v2.1（Phase B）消融
+VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v22.yaml \
+  bash scripts/run_full40_ablation_libero.sh # 跑全量 40 任务 VLA-Guard v2.2 消融（72.5%）
 ```
 
 `pyproject.toml` 已拆分为模块化可选依赖：`--extra policy-lerobot`、`--extra policy-openvla`、`--extra vlm-local`、`--extra sim-libero`、`--extra sim-gym`、`--extra sim-maniskill`、`--extra sim-simpler`、`--extra dashboard`。
@@ -223,7 +224,8 @@ VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v2.yaml \
 - [x] **Phase 4**：纯 Python 遥测加载层（`loader.py`）、4 页签 Streamlit + Plotly 交互回放与 VLM 诊断看板（`vla-guard dashboard`）、跨 Suite 真实 3D 评测（`libero_spatial` 100% / `libero_goal` 100% / `libero_object` 66.7%）与跨技能动图、融合多阶段结果的统一版 GitHub Pages 展示门户（`vla-guard portfolio`，`v0.4-dashboard-multisuites`）。
 - [x] **Phase 5**：跑完 **全量 40/40 标准 LIBERO 基准**（4 大 Suite 总成功率 `33/40 = 82.5%`）、完成全量 40 任务 × 4 模式 v1 闭环自恢复消融（`0.0% -> 20.0%`）并发布 `v1.0.0`。
 - [x] **Phase 6（多环境 / 多模型 / 多 VLM 插件化泛化）**：落地 Env / Policy / VLM 三大插件注册中心、`RobotSpec` + 多相机 RPC 协议、通用 `LeRobotPolicyAdapter` / `OpenVLAPolicyAdapter` / `ExternalHTTPPolicyAdapter`、`ManiSkill3` / `SimplerEnv` / `Gymnasium` / `ROS2` 环境适配器、全控制空间 `RecoveryFSM`、本地离线 `LocalHFVLMReasoner`、`run_manifest.json` 及 Streamlit 5 页签跨模型/跨环境对比看板。
-- [x] **Phase 7（Phase B 主动感知门控 + 空间闭环恢复 — `v2.1`）**：落地 `PerceptionGate`（黑屏 Hold-in-Place + 在线曝光恢复）、Step-0 VLM 指令接地 + `PromptGuard` 词汇锁定、校准后 `ACTION_MISMATCH` 残差检测、跨重试情景记忆、持久偏移 `MICRO_OFFSET_RETRY` / `VISUAL_SERVO_PREGRASP` / 多锚点升级与长程子目标局部恢复——将全量 40 任务真实 3D LIBERO 恢复率从 **`20.0%` 提升至 `65.0% (26/40)`**（`libero_object` **`0% -> 70%`**，Exact McNemar $p = 2.98 \times 10^{-8}$ vs 无保护，$p = 1.21 \times 10^{-4}$ vs v1）。
+- [x] **Phase 7（Phase B 主动感知门控 + 空间闭环恢复 — `v2.1.0`）**：落地 `PerceptionGate`、Step-0 VLM 指令接地 + `PromptGuard` 词汇锁定、校准后 `ACTION_MISMATCH` 残差检测、跨重试情景记忆、针孔深度 `VISUAL_SERVO_PREGRASP`、非阻塞异步 VLM 与 EMA 动作平滑——将全量 40 任务恢复率提升至 **`65.0% (26/40)`**。
+- [x] **Phase 8（快慢协同深度优化 — `v2.2.0`）**：新增 52 步多尺度三维包围盒禁锢检测、强容错 VLM JSON 归一化 + 2 次退避重试（**0/36 次回退**）、持物感知 `preserve_grasp` 闭爪局部脱困（**18/36 次触发**）与审慎安全中止降级——将全量 40 任务 LIBERO 恢复率推升至 **`72.5% (29/40)`**（恢复 Clean 上限 **93.5%**、中途 RSR **50.0%**，`libero_spatial` 80% 与 `libero_10` 70% 双双反超 Clean 基线，Exact McNemar $p = 3.73 \times 10^{-9}$ vs 无保护）。
 
 ---
 
