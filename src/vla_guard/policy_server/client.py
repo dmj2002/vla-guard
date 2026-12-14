@@ -42,6 +42,10 @@ class RemotePolicyClient(BasePolicy):
         self._queue: deque[list[float]] = deque()
         self.last_server_latency_ms: float = 0.0
         self.last_rtt_ms: float = 0.0
+        self.model_id: str = ""
+        self.policy_type: str = "remote"
+        self.action_dim: int = 4
+        self.control_mode: str = "delta_eef_osc"
 
     def close(self) -> None:
         if self._owns_client:
@@ -65,7 +69,12 @@ class RemotePolicyClient(BasePolicy):
 
     def health(self) -> HealthResponse:
         resp = self._request_with_retry("GET", "/health")
-        return HealthResponse.model_validate(resp.json())
+        parsed = HealthResponse.model_validate(resp.json())
+        self.model_id = parsed.policy_name
+        self.policy_type = parsed.policy_type
+        self.action_dim = parsed.action_dim
+        self.control_mode = parsed.control_mode
+        return parsed
 
     def reset(self) -> None:
         self._queue.clear()
@@ -99,6 +108,8 @@ class RemotePolicyClient(BasePolicy):
         resp = self._request_with_retry("POST", "/predict", json=payload.model_dump())
         rtt_ms = (time.perf_counter() - t0) * 1000.0
         parsed = PredictResponse.model_validate(resp.json())
+        if not self.model_id and parsed.model_name:
+            self.model_id = parsed.model_name
         self.last_server_latency_ms = parsed.server_latency_ms
         self.last_rtt_ms = round(rtt_ms, 3)
         return ActionChunk(

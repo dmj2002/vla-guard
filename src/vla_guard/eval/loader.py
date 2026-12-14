@@ -318,3 +318,86 @@ def compute_run_kpis(run: ExperimentRun) -> dict[str, Any]:
         kpis["tertiary_value"] = f"{(sum(confs) / len(confs)):.2f}" if confs else "N/A"
 
     return kpis
+
+
+def compute_recovery_attribution(run: ExperimentRun) -> dict[str, Any]:
+    """Decompose guarded episode successes into proactive front-end vs mid-episode recovery."""
+    guard_eps = [ep for ep in run.episodes if ep.mode == "full_vla_guard"]
+    total = len(guard_eps)
+    succeeded = [ep for ep in guard_eps if ep.success]
+    mid_episode_rescued = sum(1 for ep in succeeded if ep.recoveries_attempted > 0)
+    proactive_rescued = sum(
+        1
+        for ep in succeeded
+        if ep.recoveries_attempted == 0
+        and (ep.recovered_after_failure or ep.grounding_calls > 0 or ep.perception_hold_steps > 0)
+    )
+    clean_pass = len(succeeded) - mid_episode_rescued - proactive_rescued
+    safe_aborts = sum(1 for ep in guard_eps if ep.aborted_safe)
+    failed = total - len(succeeded) - safe_aborts
+    avg_hold = (
+        round(sum(ep.perception_hold_steps for ep in guard_eps) / total, 1) if total > 0 else 0.0
+    )
+    total_grounding = sum(ep.grounding_calls for ep in guard_eps)
+    total_mid_vlm = sum(
+        ep.mid_episode_vlm_calls
+        if ep.mid_episode_vlm_calls
+        else max(0, ep.vlm_calls - ep.grounding_calls)
+        for ep in guard_eps
+    )
+    return {
+        "total_guard_episodes": total,
+        "total_succeeded": len(succeeded),
+        "proactive_rescued": proactive_rescued,
+        "mid_episode_rescued": mid_episode_rescued,
+        "clean_pass": clean_pass,
+        "safe_aborts": safe_aborts,
+        "failed": max(0, failed),
+        "avg_perception_hold_steps": avg_hold,
+        "total_grounding_calls": total_grounding,
+        "total_mid_episode_vlm_calls": total_mid_vlm,
+    }
+
+
+def build_cross_run_comparison_rows(runs: list[ExperimentRun]) -> list[dict[str, Any]]:
+    """Build pure-Python cross-model / cross-environment comparison rows for dashboards & CI."""
+    rows: list[dict[str, Any]] = []
+    for r in runs:
+        if not r.metrics:
+            continue
+        m_map = {m.mode: m for m in r.metrics}
+        clean_m = m_map.get("clean_baseline") or m_map.get("clean")
+        ood_m = m_map.get("ood_no_guard")
+        naive_m = m_map.get("naive_retry")
+        guard_m = m_map.get("full_vla_guard")
+        gain_pp = (
+            round((guard_m.success_rate - ood_m.success_rate) * 100.0, 1)
+            if (guard_m is not None and ood_m is not None)
+            else None
+        )
+        n_eps = len(r.episodes) or sum(m.num_episodes for m in r.metrics)
+        rows.append(
+            {
+                "Run": r.name,
+                "Backend": r.env_backend,
+                "Policy": r.policy_label,
+                "VLM": r.vlm_label or "—",
+                "Control": r.manifest.control_mode if r.manifest else "delta_eef_osc",
+                "Episodes": n_eps,
+                "Clean SR (%)": (
+                    round(clean_m.success_rate * 100.0, 1) if clean_m is not None else None
+                ),
+                "OOD No-Guard (%)": (
+                    round(ood_m.success_rate * 100.0, 1) if ood_m is not None else None
+                ),
+                "Naive Retry (%)": (
+                    round(naive_m.success_rate * 100.0, 1) if naive_m is not None else None
+                ),
+                "Full VLA-Guard (%)": (
+                    round(guard_m.success_rate * 100.0, 1) if guard_m is not None else None
+                ),
+                "Guard Gain (pp)": gain_pp,
+                "VLM Calls/Ep": (round(guard_m.avg_vlm_calls, 2) if guard_m is not None else None),
+            }
+        )
+    return rows

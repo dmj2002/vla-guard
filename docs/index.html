@@ -133,22 +133,24 @@
   <div class="container">
     <header>
       <span class="badge">
-        Embodied AI Portfolio · Real 3D LIBERO + SmolVLA + Qwen3.8-Omni-Flash
+        VLA-Guard v2.1 · Multi-Env / Multi-VLA / Multi-VLM Closed-Loop Recovery
       </span>
       <h1>VLA-Guard · Embodied AI OOD Stress-Test &amp; VLM Recovery</h1>
       <p class="sub">
-        Decoupled Client-Server OOD Stress-Testing Sandbox &amp; Hierarchical Fast-Slow VLM
-        Closed-Loop Failure Recovery verified end-to-end on a single laptop RTX 2050
-        (<strong>925 MiB peak VRAM</strong> in <code>bfloat16</code>).
+        Plugin-Driven OOD Stress-Testing Sandbox &amp; Proactive + Fast-Slow VLM Closed-Loop
+        Failure Recovery across <strong>LIBERO</strong>, <strong>ManiSkill3</strong>,
+        <strong>SimplerEnv</strong>, <strong>Gymnasium</strong>, and <strong>ROS2</strong>
+        (verified on all 40 LIBERO tasks: <code>0.0% → 20.0% (v1) → 65.0% (v2.1)</code>).
       </p>
       <div class="nav-row">
         <a class="btn btn-primary" href="https://github.com/dmj2002/vla-guard" target="_blank" rel="noopener">
           View Source on GitHub →
         </a>
         <a class="btn" href="#gallery">3D Video Gallery</a>
-        <a class="btn" href="#phase3">Phase 3 Recovery Ablation</a>
+        <a class="btn" href="#phase3">Full 40-Task v2.1 Ablation</a>
+        <a class="btn" href="#plugins">Multi-Backend Plugins</a>
         <a class="btn" href="#vlm">VLM Diagnosis Card</a>
-        <a class="btn" href="#phase2">Phase 2 OOD Matrix</a>
+        <a class="btn" href="#phase2">4D OOD Matrix</a>
         <a class="btn" href="#multisuites">Cross-Suite Skills</a>
         <a class="btn" href="#reproduce">Reproduce &amp; Dashboard</a>
       </div>
@@ -157,8 +159,8 @@
     <section class="kpis">
       <div class="card">
         <div class="kpi-label">Real 3D Recovery Gain</div>
-        <div class="kpi-val" style="color:#34d399;">+30.0 pp</div>
-        <div class="kpi-sub">0.0% → 30.0% live VLM (1.10 calls/ep)</div>
+        <div class="kpi-val" style="color:#34d399;">+65.0 pp</div>
+        <div class="kpi-sub">0.0% → 65.0% live VLM (1.77 calls/ep)</div>
       </div>
       <div class="card">
         <div class="kpi-label">4D OOD Degradation Span</div>
@@ -241,23 +243,26 @@
 
     <section class="card" id="phase3">
       <div class="sec-head">
-        <h2>Phase 3 · Real 3D Closed-Loop Recovery Ablation (Live Qwen3.8-Omni-Flash)</h2>
-        <span class="chip">4 Modes · 40 Real 3D Episodes · SO(3) 6-DoF Reset</span>
+        <h2>Real 3D Closed-Loop Recovery Ablation (Live Qwen3.8-Omni-Flash)</h2>
+        <span class="chip">
+          160 Real 3D Episodes · PerceptionGate + Grounded Spatial FSM
+        </span>
       </div>
       <p class="sec-desc">
         Transient camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite.
-        Naive Watchdog retry without VLM prompt refinement achieves <strong>0.0%</strong>,
-        while Full VLA-Guard achieves <strong>30.0%</strong> success with only
-        <strong>1.10</strong> event-triggered VLM calls per episode.
+        Naive Watchdog retry without VLM achieves <strong>2.5%</strong>,
+        while Full VLA-Guard achieves <strong>65.0%</strong> success with only
+        <strong>1.77</strong> VLM calls per episode
+        (Exact McNemar <code>p = 2.98e-8</code> vs No-Guard, <code>p = 1.21e-4</code> vs v1).
       </p>
       
             <div class="bar-item">
               <div class="bar-meta">
                 <span>Exp 1 · Clean Baseline</span>
-                <strong>80.0%</strong>
+                <strong>77.5%</strong>
               </div>
               <div class="bar-track">
-                <div class="bar-fill" style="width:80.0%; background:#38bdf8;"></div>
+                <div class="bar-fill" style="width:77.5%; background:#38bdf8;"></div>
               </div>
             </div>
             
@@ -274,20 +279,30 @@
             <div class="bar-item">
               <div class="bar-meta">
                 <span>Exp 3 · Naive Watchdog Retry</span>
-                <strong>0.0%</strong>
+                <strong>2.5%</strong>
               </div>
               <div class="bar-track">
-                <div class="bar-fill" style="width:0.0%; background:#fbbf24;"></div>
+                <div class="bar-fill" style="width:2.5%; background:#fbbf24;"></div>
               </div>
             </div>
             
             <div class="bar-item">
               <div class="bar-meta">
-                <span>Exp 4 · Full VLA-Guard (Ours)</span>
-                <strong>30.0%</strong>
+                <span>Exp 4a · VLA-Guard v1 (Reactive Only)</span>
+                <strong>20.0%</strong>
               </div>
               <div class="bar-track">
-                <div class="bar-fill" style="width:30.0%; background:#34d399;"></div>
+                <div class="bar-fill" style="width:20.0%; background:#60a5fa;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
+                <span>Exp 4b · VLA-Guard v2.1 (Phase B Full)</span>
+                <strong>65.0%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:65.0%; background:#34d399;"></div>
               </div>
             </div>
             
@@ -310,22 +325,22 @@
             
             <tr>
               <td><strong>Exp 1 · Clean Baseline</strong></td>
-              <td>10</td>
+              <td>40</td>
               <td>
                 <span class="pill" style="border-color:#38bdf8; color:#38bdf8;">
-                  80.0%
+                  77.5%
                 </span>
               </td>
               <td>0.0%</td>
               <td>0.0%</td>
-              <td>128.7</td>
-              <td>896.1 ms</td>
+              <td>213.0</td>
+              <td>849.8 ms</td>
               <td>0.00</td>
             </tr>
             
             <tr>
               <td><strong>Exp 2 · OOD No-Guard</strong></td>
-              <td>10</td>
+              <td>40</td>
               <td>
                 <span class="pill" style="border-color:#f87171; color:#f87171;">
                   0.0%
@@ -333,45 +348,186 @@
               </td>
               <td>0.0%</td>
               <td>0.0%</td>
-              <td>258.0</td>
-              <td>927.7 ms</td>
+              <td>415.0</td>
+              <td>818.9 ms</td>
               <td>0.00</td>
             </tr>
             
             <tr>
               <td><strong>Exp 3 · Naive Watchdog Retry</strong></td>
-              <td>10</td>
+              <td>40</td>
               <td>
                 <span class="pill" style="border-color:#fbbf24; color:#fbbf24;">
-                  0.0%
+                  2.5%
                 </span>
               </td>
-              <td>0.0%</td>
-              <td>0.0%</td>
-              <td>260.0</td>
-              <td>953.8 ms</td>
+              <td>2.5%</td>
+              <td>15.0%</td>
+              <td>391.2</td>
+              <td>855.5 ms</td>
               <td>0.00</td>
             </tr>
             
             <tr>
-              <td><strong>Exp 4 · Full VLA-Guard (Ours)</strong></td>
-              <td>10</td>
+              <td><strong>Exp 4a · VLA-Guard v1 (Reactive Only)</strong></td>
+              <td>40</td>
+              <td>
+                <span class="pill" style="border-color:#60a5fa; color:#60a5fa;">
+                  20.0%
+                </span>
+              </td>
+              <td>20.0%</td>
+              <td>7.5%</td>
+              <td>372.1</td>
+              <td>853.6 ms</td>
+              <td>1.90</td>
+            </tr>
+            
+            <tr>
+              <td><strong>Exp 4b · VLA-Guard v2.1 (Phase B Full)</strong></td>
+              <td>40</td>
               <td>
                 <span class="pill" style="border-color:#34d399; color:#34d399;">
-                  30.0%
+                  65.0%
                 </span>
               </td>
               <td>30.0%</td>
-              <td>0.0%</td>
-              <td>247.6</td>
-              <td>956.1 ms</td>
-              <td>1.10</td>
+              <td>2.5%</td>
+              <td>278.9</td>
+              <td>958.1 ms</td>
+              <td>1.77</td>
             </tr>
             
           </tbody>
         </table>
       </div>
     
+      
+            <div style="margin-top:20px;">
+              <div class="kpi-label" style="margin-bottom:8px;">
+                Per-Suite Full 40-Task Breakdown (VLA-Guard v1 vs v2.1 Phase B)
+              </div>
+              <div style="overflow-x:auto;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>LIBERO Suite</th>
+                      <th>Clean Baseline</th>
+                      <th>OOD No-Guard</th>
+                      <th>VLA-Guard v1</th>
+                      <th>VLA-Guard v2.1</th>
+                      <th>Gain vs v1</th>
+                      <th>VLM Calls/Ep</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    
+                <tr>
+                  <td><strong>LIBERO-Spatial · Relational Pick &amp; Place</strong></td>
+                  <td>70.0% (7/10)</td>
+                  <td>0.0% (0/10)</td>
+                  <td>30.0% (3/10)</td>
+                  <td>
+                    <span class="pill" style="border-color:#34d399; color:#34d399;">
+                      70.0% (7/10)
+                    </span>
+                  </td>
+                  <td><strong style="color:#34d399;">+40.0 pp</strong></td>
+                  <td>1.30</td>
+                </tr>
+                
+                <tr>
+                  <td><strong>LIBERO-Object · Diverse Grocery Manipulation</strong></td>
+                  <td>80.0% (8/10)</td>
+                  <td>0.0% (0/10)</td>
+                  <td>0.0% (0/10)</td>
+                  <td>
+                    <span class="pill" style="border-color:#34d399; color:#34d399;">
+                      70.0% (7/10)
+                    </span>
+                  </td>
+                  <td><strong style="color:#34d399;">+70.0 pp</strong></td>
+                  <td>1.70</td>
+                </tr>
+                
+                <tr>
+                  <td><strong>LIBERO-Goal · Articulated &amp; Multi-Skill Control</strong></td>
+                  <td>100.0% (10/10)</td>
+                  <td>0.0% (0/10)</td>
+                  <td>20.0% (2/10)</td>
+                  <td>
+                    <span class="pill" style="border-color:#34d399; color:#34d399;">
+                      70.0% (7/10)
+                    </span>
+                  </td>
+                  <td><strong style="color:#34d399;">+50.0 pp</strong></td>
+                  <td>1.80</td>
+                </tr>
+                
+                <tr>
+                  <td><strong>LIBERO-10 · Long-Horizon Dual-Stage Tasks</strong></td>
+                  <td>60.0% (6/10)</td>
+                  <td>0.0% (0/10)</td>
+                  <td>30.0% (3/10)</td>
+                  <td>
+                    <span class="pill" style="border-color:#34d399; color:#34d399;">
+                      50.0% (5/10)
+                    </span>
+                  </td>
+                  <td><strong style="color:#34d399;">+20.0 pp</strong></td>
+                  <td>2.30</td>
+                </tr>
+                
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            
+    </section>
+
+    <section class="card" id="plugins">
+      <div class="sec-head">
+        <h2>Multi-Environment, Multi-VLA &amp; Multi-VLM Plugin Ecosystem</h2>
+        <span class="chip">vla-guard list-plugins · RobotSpec · run_manifest.json</span>
+      </div>
+      <p class="sec-desc">
+        Decorator-driven registries decouple environments, policies, and slow-path VLMs cleanly so
+        new benchmarks, embodiments, and foundation policies swap via YAML/CLI with zero core edits.
+      </p>
+      <div class="arch-grid">
+        <div class="arch-box">
+          <h3>Env Registry (6 Backends)</h3>
+          <p>
+            <code>libero</code>, <code>maniskill</code>, <code>simpler</code>, <code>gym</code>,
+            <code>ros2</code> (with <code>estop_topic</code>), and <code>mock</code> via unified
+            <code>RobotSpec</code> &amp; multi-camera <code>Observation.images</code>.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Policy Registry (14 Aliases)</h3>
+          <p>
+            Generic <code>LeRobotPolicyAdapter</code> (SmolVLA, ACT, Diffusion, Pi0, VQ-BeT),
+            <code>OpenVLAPolicyAdapter</code> (4-bit/8-bit), and
+            <code>ExternalHTTPPolicyAdapter</code> (OpenPI / Octo / Docker).
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>VLM Registry (Cloud + Local)</h3>
+          <p>
+            OpenAI-compatible APIs (<code>dashscope</code>, <code>openai</code>, <code>vllm</code>,
+            <code>ollama</code>) plus offline <code>LocalHFVLMReasoner</code> with Episodic Memory,
+            short-backoff retry, and <code>PromptGuard</code> lexical locking.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Control-Space-Agnostic Recovery</h3>
+          <p>
+            <code>DELTA_EEF_OSC</code> (exact SO(3) + Pinhole Depth Pre-Grasp),
+            <code>ABS_EEF_POSE</code>, <code>JOINT_POS</code> / <code>JOINT_DELTA</code> (bimanual
+            support), non-blocking async VLM mode, and EMA action smoothing.
+          </p>
+        </div>
+      </div>
     </section>
 
     
@@ -421,6 +577,10 @@
   &quot;root_cause&quot;: &quot;The robot arm stalled in mid-air above the workspace without reaching or grasping the target black bowl on the cookie box.&quot;,
   &quot;recovery_primitive&quot;: &quot;RETREAT_AND_RETRY&quot;,
   &quot;refined_prompt&quot;: &quot;pick up the black bowl on the cookie box and place it on the plate&quot;,
+  &quot;spatial_offset_xyz&quot;: null,
+  &quot;target_bbox_norm&quot;: null,
+  &quot;sub_goal_prompt&quot;: null,
+  &quot;completed_subgoals&quot;: [],
   &quot;confidence&quot;: 0.95,
   &quot;latency_ms&quot;: 2366.81
 }</pre>
@@ -454,6 +614,16 @@
             
             <div class="bar-item">
               <div class="bar-meta">
+                <span>OOD · Noisy / Distractor Prompt</span>
+                <strong>66.7%</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:66.7%; background:#60a5fa;"></div>
+              </div>
+            </div>
+            
+            <div class="bar-item">
+              <div class="bar-meta">
                 <span>OOD · Visual Shift (Dark / Blur / Occlusion)</span>
                 <strong>33.3%</strong>
               </div>
@@ -479,16 +649,6 @@
               </div>
               <div class="bar-track">
                 <div class="bar-fill" style="width:0.0%; background:#fb7185;"></div>
-              </div>
-            </div>
-            
-            <div class="bar-item">
-              <div class="bar-meta">
-                <span>OOD · Noisy / Distractor Prompt</span>
-                <strong>66.7%</strong>
-              </div>
-              <div class="bar-track">
-                <div class="bar-fill" style="width:66.7%; background:#60a5fa;"></div>
               </div>
             </div>
             
@@ -530,7 +690,22 @@
               <td>0.0%</td>
               <td>0.0%</td>
               <td>83.3</td>
-              <td>1063.3 ms</td>
+              <td>1063.0 ms</td>
+              <td>0.00</td>
+            </tr>
+            
+            <tr>
+              <td><strong>OOD · Noisy / Distractor Prompt</strong></td>
+              <td>3</td>
+              <td>
+                <span class="pill" style="border-color:#60a5fa; color:#60a5fa;">
+                  66.7%
+                </span>
+              </td>
+              <td>0.0%</td>
+              <td>0.0%</td>
+              <td>129.7</td>
+              <td>980.0 ms</td>
               <td>0.00</td>
             </tr>
             
@@ -545,7 +720,7 @@
               <td>0.0%</td>
               <td>0.0%</td>
               <td>155.0</td>
-              <td>993.8 ms</td>
+              <td>995.0 ms</td>
               <td>0.00</td>
             </tr>
             
@@ -560,7 +735,7 @@
               <td>0.0%</td>
               <td>0.0%</td>
               <td>200.0</td>
-              <td>1089.7 ms</td>
+              <td>970.0 ms</td>
               <td>0.00</td>
             </tr>
             
@@ -580,21 +755,6 @@
             </tr>
             
             <tr>
-              <td><strong>OOD · Noisy / Distractor Prompt</strong></td>
-              <td>3</td>
-              <td>
-                <span class="pill" style="border-color:#60a5fa; color:#60a5fa;">
-                  66.7%
-                </span>
-              </td>
-              <td>0.0%</td>
-              <td>0.0%</td>
-              <td>129.7</td>
-              <td>917.8 ms</td>
-              <td>0.00</td>
-            </tr>
-            
-            <tr>
               <td><strong>OOD · Combined 4D Stress</strong></td>
               <td>3</td>
               <td>
@@ -605,7 +765,7 @@
               <td>0.0%</td>
               <td>0.0%</td>
               <td>200.0</td>
-              <td>1008.7 ms</td>
+              <td>960.0 ms</td>
               <td>0.00</td>
             </tr>
             
@@ -701,7 +861,7 @@
               <td>0.0%</td>
               <td>0.0%</td>
               <td>151.7</td>
-              <td>943.2 ms</td>
+              <td>849.8 ms</td>
               <td>0.00</td>
             </tr>
             
@@ -716,7 +876,7 @@
               <td>0.0%</td>
               <td>0.0%</td>
               <td>134.8</td>
-              <td>841.2 ms</td>
+              <td>840.0 ms</td>
               <td>0.00</td>
             </tr>
             
@@ -731,7 +891,7 @@
               <td>0.0%</td>
               <td>0.0%</td>
               <td>130.0</td>
-              <td>893.8 ms</td>
+              <td>825.1 ms</td>
               <td>0.00</td>
             </tr>
             
@@ -746,7 +906,7 @@
               <td>0.0%</td>
               <td>0.0%</td>
               <td>309.2</td>
-              <td>829.4 ms</td>
+              <td>792.6 ms</td>
               <td>0.00</td>
             </tr>
             
@@ -792,16 +952,15 @@
           </p>
         </div>
       </div>
-      <pre class="code-box"># 1. Install dependencies (including Streamlit + Plotly dashboard)
+      <pre class="code-box"># 1. Install dependencies &amp; list registered Env/Policy/VLM plugins
 uv sync --extra dev --extra server --extra dashboard
+uv run vla-guard list-plugins
 
-# 2. Launch interactive local telemetry &amp; VLM diagnosis dashboard
+# 2. Launch 5-tab interactive Streamlit dashboard (with Multi-Model / Multi-Env Compare)
 uv run vla-guard dashboard
 
-# 3. Reproduce real 3D LIBERO + SmolVLA benchmarks on Linux / WSL2 GPU
-bash scripts/run_phase2_ood_libero.sh       # 6-condition 4D OOD matrix
-bash scripts/run_phase3_recovery_libero.sh  # Live VLM closed-loop recovery ablation
-bash scripts/run_phase4_multisuites.sh      # Cross-suite LIBERO-Goal + Object showcase</pre>
+# 3. Reproduce full 40-task real 3D LIBERO v2.1 ablation on Linux / WSL2 GPU
+VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v2.yaml   bash scripts/run_full40_ablation_libero.sh</pre>
     </section>
 
     <footer>

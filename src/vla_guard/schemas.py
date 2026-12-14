@@ -106,6 +106,8 @@ class Observation(BaseModel):
     rgb_overview: Any = None
     rgb_wrist: Any = None
     images: dict[str, Any] = Field(default_factory=dict)
+    depth_overview: Any = None
+    camera_intrinsics: dict[str, float] | None = None
     ee_ori: tuple[float, float, float] | None = None
     qpos: list[float] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -277,6 +279,9 @@ class EpisodeSummary(BaseModel):
     steps: int
     watchdog_alerts: int = 0
     vlm_calls: int = 0
+    grounding_calls: int = 0
+    mid_episode_vlm_calls: int = 0
+    perception_hold_steps: int = 0
     recoveries_attempted: int = 0
     recovered_after_failure: bool = False
     failure_types: list[FailureType] = Field(default_factory=list)

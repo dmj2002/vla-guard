@@ -170,18 +170,58 @@ class RecoveryFSM:
         lim = self.config.max_spatial_offset
         return np.clip(np.asarray(offset_xyz, dtype=np.float64), -lim, lim)
 
-    def _bbox_to_offset(self, bbox_norm: list[float]) -> np.ndarray | None:
-        """Map normalized overview target bbox/point into bounded tabletop XY offset."""
+    def _bbox_to_offset(
+        self,
+        bbox_norm: list[float],
+        obs: Observation | None = None,
+    ) -> np.ndarray | None:
+        """Map overview target bbox/point to bounded tabletop XY offset.
+
+        Uses exact pinhole camera back-projection when ``obs.depth_overview`` and
+        ``obs.camera_intrinsics`` (``fx``, ``fy``, ``cx``, ``cy``) are available; falls back
+        cleanly to normalized workspace-span proportional visual servoing on RGB-only cameras.
+        """
         if len(bbox_norm) == 4:
             ymin, xmin, ymax, xmax = (float(v) for v in bbox_norm)
             cx = 0.5 * (xmin + xmax)
             cy = 0.5 * (ymin + ymax)
         elif len(bbox_norm) == 2:
             cx, cy = float(bbox_norm[0]), float(bbox_norm[1])
+            ymin, xmin, ymax, xmax = cy, cx, cy, cx
         else:
             return None
         cx = float(np.clip(cx, 0.0, 1.0))
         cy = float(np.clip(cy, 0.0, 1.0))
+
+        # Exact metric pinhole 3D back-projection when RGB-D + camera intrinsics are present
+        if (
+            obs is not None
+            and obs.depth_overview is not None
+            and isinstance(obs.camera_intrinsics, dict)
+        ):
+            depth = np.asarray(obs.depth_overview, dtype=np.float64)
+            if depth.ndim >= 2 and depth.shape[0] > 0 and depth.shape[1] > 0:
+                h, w = depth.shape[0], depth.shape[1]
+                fx = float(obs.camera_intrinsics.get("fx", 0.0))
+                fy = float(obs.camera_intrinsics.get("fy", 0.0))
+                px_cx = float(obs.camera_intrinsics.get("cx", w * 0.5))
+                px_cy = float(obs.camera_intrinsics.get("cy", h * 0.5))
+                if fx > 1e-3 and fy > 1e-3:
+                    y0 = int(np.clip(round(ymin * h), 0, h - 1))
+                    y1 = int(np.clip(round(ymax * h), y0 + 1, h))
+                    x0 = int(np.clip(round(xmin * w), 0, w - 1))
+                    x1 = int(np.clip(round(xmax * w), x0 + 1, w))
+                    patch = depth[y0:y1, x0:x1]
+                    valid = patch[np.isfinite(patch) & (patch > 0.05)]
+                    if valid.size > 0:
+                        z_c = float(np.median(valid))
+                        u = cx * w
+                        v = cy * h
+                        cam_dx = (u - px_cx) * z_c / fx
+                        cam_dy = (v - px_cy) * z_c / fy
+                        # Overview camera convention: +u -> -Y lateral, +v -> -X toward base
+                        return self._clamp_offset((-cam_dy, -cam_dx, 0.02))
+
         span_x, span_y = self.config.bbox_workspace_span_xy
         # Overview camera: image +x maps to lateral Y, image +y maps toward robot base (-X)
         dx = (0.5 - cy) * span_x
@@ -212,7 +252,7 @@ class RecoveryFSM:
             if diagnosis.spatial_offset_xyz is not None:
                 offset = self._clamp_offset(diagnosis.spatial_offset_xyz)
             elif diagnosis.target_bbox_norm is not None:
-                offset = self._bbox_to_offset(diagnosis.target_bbox_norm)
+                offset = self._bbox_to_offset(diagnosis.target_bbox_norm, obs=obs)
                 if offset is None:
                     offset = np.asarray(
                         _MULTI_ANCHOR_OFFSETS[(self.retries_used - 1) % len(_MULTI_ANCHOR_OFFSETS)],

@@ -19,6 +19,8 @@ import streamlit as st
 
 from vla_guard.eval.loader import (
     ExperimentRun,
+    build_cross_run_comparison_rows,
+    compute_recovery_attribution,
     compute_run_kpis,
     discover_runs,
     match_clip_for_episode,
@@ -160,6 +162,15 @@ def _render_overview_tab(run: ExperimentRun) -> None:
 
     st.subheader("Quantitative Benchmark Table")
     st.dataframe(df_m, width="stretch", hide_index=True)
+
+    attrib = compute_recovery_attribution(run)
+    if attrib["total_guard_episodes"] > 0:
+        st.subheader("VLA-Guard Recovery Attribution Breakdown (`full_vla_guard`)")
+        a1, a2, a3, a4 = st.columns(4)
+        a1.metric("Proactive Front-End Rescues", str(attrib["proactive_rescued"]))
+        a2.metric("Mid-Episode VLM+FSM Rescues", str(attrib["mid_episode_rescued"]))
+        a3.metric("Safe Aborts", str(attrib["safe_aborts"]))
+        a4.metric("Avg Perception Hold Steps", f"{attrib['avg_perception_hold_steps']:.1f}")
 
 
 def _render_taxonomy_tab(run: ExperimentRun) -> None:
@@ -402,45 +413,9 @@ def _render_compare_tab(runs: list[ExperimentRun]) -> None:
         return
 
     selected_runs = [comparable[i] for i in chosen_indices]
-
-    summary_rows: list[dict[str, object]] = []
+    summary_rows = build_cross_run_comparison_rows(selected_runs)
     chart_rows: list[dict[str, object]] = []
     for r in selected_runs:
-        m_map = {m.mode: m for m in r.metrics}
-        clean_m = m_map.get("clean_baseline") or m_map.get("clean")
-        ood_m = m_map.get("ood_no_guard")
-        naive_m = m_map.get("naive_retry")
-        guard_m = m_map.get("full_vla_guard")
-        gain_pp = (
-            round((guard_m.success_rate - ood_m.success_rate) * 100.0, 1)
-            if (guard_m is not None and ood_m is not None)
-            else None
-        )
-        n_eps = len(r.episodes) or sum(m.num_episodes for m in r.metrics)
-        summary_rows.append(
-            {
-                "Run": r.name,
-                "Backend": r.env_backend,
-                "Policy": r.policy_label,
-                "VLM": r.vlm_label or "—",
-                "Control": r.manifest.control_mode if r.manifest else "delta_eef_osc",
-                "Episodes": n_eps,
-                "Clean SR (%)": (
-                    round(clean_m.success_rate * 100.0, 1) if clean_m is not None else None
-                ),
-                "OOD No-Guard (%)": (
-                    round(ood_m.success_rate * 100.0, 1) if ood_m is not None else None
-                ),
-                "Naive Retry (%)": (
-                    round(naive_m.success_rate * 100.0, 1) if naive_m is not None else None
-                ),
-                "Full VLA-Guard (%)": (
-                    round(guard_m.success_rate * 100.0, 1) if guard_m is not None else None
-                ),
-                "Guard Gain (pp)": gain_pp,
-                "VLM Calls/Ep": (round(guard_m.avg_vlm_calls, 2) if guard_m is not None else None),
-            }
-        )
         run_short = f"{r.name} ({r.env_backend})"
         for m in r.metrics:
             chart_rows.append(

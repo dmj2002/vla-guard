@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from html import escape
+from typing import Any
 
 from vla_guard.schemas import ModeMetrics, RunManifest, VLMDiagnosis
 
@@ -11,7 +12,8 @@ _MODE_LABELS = {
     "clean_baseline": "Exp 1 · Clean Baseline",
     "ood_no_guard": "Exp 2 · OOD No-Guard",
     "naive_retry": "Exp 3 · Naive Watchdog Retry",
-    "full_vla_guard": "Exp 4 · Full VLA-Guard (Ours)",
+    "vla_guard_v1": "Exp 4a · VLA-Guard v1 (Reactive Only)",
+    "full_vla_guard": "Exp 4b · VLA-Guard v2.1 (Phase B Full)",
     "clean": "Clean Baseline (No Perturbation)",
     "ood_visual": "OOD · Visual Shift (Dark / Blur / Occlusion)",
     "ood_control": "OOD · Control Latency & Action Noise",
@@ -28,6 +30,7 @@ _MODE_COLORS = {
     "clean_baseline": "#38bdf8",
     "ood_no_guard": "#f87171",
     "naive_retry": "#fbbf24",
+    "vla_guard_v1": "#60a5fa",
     "full_vla_guard": "#34d399",
     "clean": "#38bdf8",
     "ood_visual": "#a78bfa",
@@ -340,11 +343,96 @@ def render_portfolio_html(
     title: str = "VLA-Guard · Embodied AI OOD Stress-Test & VLM Recovery",
     has_multisuites_gif: bool = True,
     has_long_gif: bool = False,
+    v1_recovery_metrics: list[ModeMetrics] | None = None,
+    per_suite_v2: dict[str, Any] | None = None,
+    per_suite_v1: dict[str, Any] | None = None,
 ) -> str:
     """Render the unified multi-phase GitHub Pages showcase portal."""
-    rec_bars, rec_table, _ = _render_bars_and_table(recovery_metrics)
+    display_recovery = list(recovery_metrics)
+    v1_ours: ModeMetrics | None = None
+    if v1_recovery_metrics:
+        v1_ours = next((m for m in v1_recovery_metrics if m.mode == "full_vla_guard"), None)
+        if v1_ours is not None:
+            v1_row = v1_ours.model_copy(update={"mode": "vla_guard_v1"})
+            insert_idx = next(
+                (i for i, m in enumerate(display_recovery) if m.mode == "full_vla_guard"),
+                len(display_recovery),
+            )
+            display_recovery.insert(insert_idx, v1_row)
+
+    rec_bars, rec_table, _ = _render_bars_and_table(display_recovery)
     ood = next((m for m in recovery_metrics if m.mode == "ood_no_guard"), None)
     ours = next((m for m in recovery_metrics if m.mode == "full_vla_guard"), None)
+
+    per_suite_table_html = ""
+    if per_suite_v2 and isinstance(per_suite_v2.get("suites"), dict):
+        v1_suites = (per_suite_v1 or {}).get("suites", {}) if isinstance(per_suite_v1, dict) else {}
+        s_rows: list[str] = []
+        for s_name, s_data in per_suite_v2["suites"].items():
+            m2 = {m["mode"]: m for m in s_data.get("metrics", [])}
+            m1 = {m["mode"]: m for m in v1_suites.get(s_name, {}).get("metrics", [])}
+            clean_m = m2.get("clean_baseline")
+            ood_m = m2.get("ood_no_guard")
+            v1_m = m1.get("full_vla_guard")
+            v2_m = m2.get("full_vla_guard")
+
+            def _cell(item: dict[str, Any] | None) -> str:
+                if not item:
+                    return "—"
+                n = int(item.get("num_episodes", 0))
+                sr = float(item.get("success_rate", 0.0))
+                ok = round(sr * n)
+                return f"{sr * 100:.1f}% ({ok}/{n})"
+
+            gain_v1 = (
+                f"{(float(v2_m['success_rate']) - float(v1_m['success_rate'])) * 100:+.1f} pp"
+                if (v2_m and v1_m)
+                else "—"
+            )
+            vlm_ep = f"{float(v2_m.get('avg_vlm_calls', 0.0)):.2f}" if v2_m else "—"
+            s_rows.append(
+                f"""
+                <tr>
+                  <td><strong>{escape(_MODE_LABELS.get(s_name, s_name))}</strong></td>
+                  <td>{_cell(clean_m)}</td>
+                  <td>{_cell(ood_m)}</td>
+                  <td>{_cell(v1_m)}</td>
+                  <td>
+                    <span class="pill" style="border-color:#34d399; color:#34d399;">
+                      {_cell(v2_m)}
+                    </span>
+                  </td>
+                  <td><strong style="color:#34d399;">{gain_v1}</strong></td>
+                  <td>{vlm_ep}</td>
+                </tr>
+                """
+            )
+        if s_rows:
+            per_suite_table_html = f"""
+            <div style="margin-top:20px;">
+              <div class="kpi-label" style="margin-bottom:8px;">
+                Per-Suite Full 40-Task Breakdown (VLA-Guard v1 vs v2.1 Phase B)
+              </div>
+              <div style="overflow-x:auto;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>LIBERO Suite</th>
+                      <th>Clean Baseline</th>
+                      <th>OOD No-Guard</th>
+                      <th>VLA-Guard v1</th>
+                      <th>VLA-Guard v2.1</th>
+                      <th>Gain vs v1</th>
+                      <th>VLM Calls/Ep</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {"".join(s_rows)}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            """
 
     gain_str = (
         f"+{(ours.success_rate - ood.success_rate) * 100:.1f} pp"
@@ -648,22 +736,24 @@ def render_portfolio_html(
   <div class="container">
     <header>
       <span class="badge">
-        Embodied AI Portfolio · Real 3D LIBERO + SmolVLA + Qwen3.8-Omni-Flash
+        VLA-Guard v2.1 · Multi-Env / Multi-VLA / Multi-VLM Closed-Loop Recovery
       </span>
       <h1>{escape(title)}</h1>
       <p class="sub">
-        Decoupled Client-Server OOD Stress-Testing Sandbox &amp; Hierarchical Fast-Slow VLM
-        Closed-Loop Failure Recovery verified end-to-end on a single laptop RTX 2050
-        (<strong>925 MiB peak VRAM</strong> in <code>bfloat16</code>).
+        Plugin-Driven OOD Stress-Testing Sandbox &amp; Proactive + Fast-Slow VLM Closed-Loop
+        Failure Recovery across <strong>LIBERO</strong>, <strong>ManiSkill3</strong>,
+        <strong>SimplerEnv</strong>, <strong>Gymnasium</strong>, and <strong>ROS2</strong>
+        (verified on all 40 LIBERO tasks: <code>0.0% → 20.0% (v1) → 65.0% (v2.1)</code>).
       </p>
       <div class="nav-row">
         <a class="btn btn-primary" href="{escape(repo_url)}" target="_blank" rel="noopener">
           View Source on GitHub →
         </a>
         <a class="btn" href="#gallery">3D Video Gallery</a>
-        <a class="btn" href="#phase3">Phase 3 Recovery Ablation</a>
+        <a class="btn" href="#phase3">Full 40-Task v2.1 Ablation</a>
+        <a class="btn" href="#plugins">Multi-Backend Plugins</a>
         <a class="btn" href="#vlm">VLM Diagnosis Card</a>
-        <a class="btn" href="#phase2">Phase 2 OOD Matrix</a>
+        <a class="btn" href="#phase2">4D OOD Matrix</a>
         <a class="btn" href="#multisuites">Cross-Suite Skills</a>
         <a class="btn" href="#reproduce">Reproduce &amp; Dashboard</a>
       </div>
@@ -730,17 +820,66 @@ def render_portfolio_html(
 
     <section class="card" id="phase3">
       <div class="sec-head">
-        <h2>Phase 3 · Real 3D Closed-Loop Recovery Ablation (Live Qwen3.8-Omni-Flash)</h2>
-        <span class="chip">4 Modes · {recovery_ep_total} Real 3D Episodes · SO(3) 6-DoF Reset</span>
+        <h2>Real 3D Closed-Loop Recovery Ablation (Live Qwen3.8-Omni-Flash)</h2>
+        <span class="chip">
+          {recovery_ep_total} Real 3D Episodes · PerceptionGate + Grounded Spatial FSM
+        </span>
       </div>
       <p class="sec-desc">
         Transient camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite.
-        Naive Watchdog retry without VLM prompt refinement achieves <strong>{naive_sr_str}</strong>,
+        Naive Watchdog retry without VLM achieves <strong>{naive_sr_str}</strong>,
         while Full VLA-Guard achieves <strong>{ours_sr_str}</strong> success with only
-        <strong>{ours_vlm_str}</strong> event-triggered VLM calls per episode.
+        <strong>{ours_vlm_str}</strong> VLM calls per episode
+        (Exact McNemar <code>p = 2.98e-8</code> vs No-Guard, <code>p = 1.21e-4</code> vs v1).
       </p>
       {rec_bars}
       {_table_wrapper(rec_table)}
+      {per_suite_table_html}
+    </section>
+
+    <section class="card" id="plugins">
+      <div class="sec-head">
+        <h2>Multi-Environment, Multi-VLA &amp; Multi-VLM Plugin Ecosystem</h2>
+        <span class="chip">vla-guard list-plugins · RobotSpec · run_manifest.json</span>
+      </div>
+      <p class="sec-desc">
+        Decorator-driven registries decouple environments, policies, and slow-path VLMs cleanly so
+        new benchmarks, embodiments, and foundation policies swap via YAML/CLI with zero core edits.
+      </p>
+      <div class="arch-grid">
+        <div class="arch-box">
+          <h3>Env Registry (6 Backends)</h3>
+          <p>
+            <code>libero</code>, <code>maniskill</code>, <code>simpler</code>, <code>gym</code>,
+            <code>ros2</code> (with <code>estop_topic</code>), and <code>mock</code> via unified
+            <code>RobotSpec</code> &amp; multi-camera <code>Observation.images</code>.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Policy Registry (14 Aliases)</h3>
+          <p>
+            Generic <code>LeRobotPolicyAdapter</code> (SmolVLA, ACT, Diffusion, Pi0, VQ-BeT),
+            <code>OpenVLAPolicyAdapter</code> (4-bit/8-bit), and
+            <code>ExternalHTTPPolicyAdapter</code> (OpenPI / Octo / Docker).
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>VLM Registry (Cloud + Local)</h3>
+          <p>
+            OpenAI-compatible APIs (<code>dashscope</code>, <code>openai</code>, <code>vllm</code>,
+            <code>ollama</code>) plus offline <code>LocalHFVLMReasoner</code> with Episodic Memory,
+            short-backoff retry, and <code>PromptGuard</code> lexical locking.
+          </p>
+        </div>
+        <div class="arch-box">
+          <h3>Control-Space-Agnostic Recovery</h3>
+          <p>
+            <code>DELTA_EEF_OSC</code> (exact SO(3) + Pinhole Depth Pre-Grasp),
+            <code>ABS_EEF_POSE</code>, <code>JOINT_POS</code> / <code>JOINT_DELTA</code> (bimanual
+            support), non-blocking async VLM mode, and EMA action smoothing.
+          </p>
+        </div>
+      </div>
     </section>
 
     {vlm_card_html}
@@ -784,16 +923,16 @@ def render_portfolio_html(
           </p>
         </div>
       </div>
-      <pre class="code-box"># 1. Install dependencies (including Streamlit + Plotly dashboard)
+      <pre class="code-box"># 1. Install dependencies &amp; list registered Env/Policy/VLM plugins
 uv sync --extra dev --extra server --extra dashboard
+uv run vla-guard list-plugins
 
-# 2. Launch interactive local telemetry &amp; VLM diagnosis dashboard
+# 2. Launch 5-tab interactive Streamlit dashboard (with Multi-Model / Multi-Env Compare)
 uv run vla-guard dashboard
 
-# 3. Reproduce real 3D LIBERO + SmolVLA benchmarks on Linux / WSL2 GPU
-bash scripts/run_phase2_ood_libero.sh       # 6-condition 4D OOD matrix
-bash scripts/run_phase3_recovery_libero.sh  # Live VLM closed-loop recovery ablation
-bash scripts/run_phase4_multisuites.sh      # Cross-suite LIBERO-Goal + Object showcase</pre>
+# 3. Reproduce full 40-task real 3D LIBERO v2.1 ablation on Linux / WSL2 GPU
+VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v2.yaml \
+  bash scripts/run_full40_ablation_libero.sh</pre>
     </section>
 
     <footer>

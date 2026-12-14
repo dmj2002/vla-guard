@@ -359,11 +359,14 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         api_key: str | None = None,
         model: str | None = None,
         timeout_seconds: float = 30.0,
+        max_retries: int = 1,
+        retry_backoff_seconds: float = 0.8,
         stream: bool | None = None,
         prompt_context: str = "",
         extra_body: dict[str, Any] | None = None,
         save_artifacts_dir: Path | None = None,
         env_path: Path | None = None,
+        http_client: httpx.Client | None = None,
     ) -> None:
         load_dotenv_file(env_path)
         raw_url = (
@@ -377,11 +380,14 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         self.api_key = api_key or os.getenv("VLA_GUARD_VLM_API_KEY", "")
         self.model = model or os.getenv("VLA_GUARD_VLM_MODEL", "qwen3.8-omni-flash")
         self.timeout_seconds = timeout_seconds
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
         self._is_omni = "omni" in self.model.lower()
         self.stream = self._is_omni if stream is None else stream
         self.prompt_context = prompt_context.strip()
         self.extra_body = dict(extra_body or {})
         self.save_artifacts_dir = save_artifacts_dir
+        self._http_client = http_client
         self._call_counter = 0
         if save_artifacts_dir is not None and save_artifacts_dir.is_dir():
             for existing in save_artifacts_dir.glob("call_*_diagnosis.json"):
@@ -393,6 +399,32 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         if self.prompt_context:
             return f"{SYSTEM_PROMPT}\n\nEnvironment Context:\n{self.prompt_context}"
         return SYSTEM_PROMPT
+
+    def _call_chat_completion(
+        self,
+        payload: dict[str, object],
+        timeout: float,
+    ) -> str:
+        """Execute one chat completion request (streaming or JSON) via httpx."""
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        url = f"{self.base_url}/chat/completions"
+
+        def _exec(client: httpx.Client) -> str:
+            if self.stream:
+                with client.stream("POST", url, json=payload, headers=headers) as resp:
+                    resp.raise_for_status()
+                    return parse_sse_text_chunks(resp.iter_lines())
+            resp = client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            return str(resp.json()["choices"][0]["message"]["content"])
+
+        if self._http_client is not None:
+            return _exec(self._http_client)
+        with httpx.Client(timeout=timeout) as client:
+            return _exec(client)
 
     def ground_instruction(self, instruction: str) -> tuple[str, float]:
         """Use the live VLM/LLM (text-only) + lexical guardrail to clean conversational prompts."""
@@ -412,35 +444,18 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         if self._is_omni:
             payload.setdefault("modalities", ["text"])
             payload.setdefault("enable_thinking", False)
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-        try:
-            with httpx.Client(timeout=min(self.timeout_seconds, 15.0)) as client:
-                if self.stream:
-                    with client.stream(
-                        "POST",
-                        f"{self.base_url}/chat/completions",
-                        json=payload,
-                        headers=headers,
-                    ) as resp:
-                        resp.raise_for_status()
-                        raw = parse_sse_text_chunks(resp.iter_lines())
-                else:
-                    resp = client.post(
-                        f"{self.base_url}/chat/completions",
-                        json=payload,
-                        headers=headers,
-                    )
-                    resp.raise_for_status()
-                    raw = resp.json()["choices"][0]["message"]["content"]
-            candidate = raw.strip().strip('"').strip("'").rstrip(".!")
-            verified = verify_and_project_refined_prompt(instruction, candidate)
-            if verified:
-                return verified, round((time.perf_counter() - t0) * 1000.0, 2)
-        except Exception:
-            pass
+
+        for attempt in range(self.max_retries + 1):
+            try:
+                raw = self._call_chat_completion(payload, timeout=min(self.timeout_seconds, 15.0))
+                candidate = raw.strip().strip('"').strip("'").rstrip(".!")
+                verified = verify_and_project_refined_prompt(instruction, candidate)
+                if verified:
+                    return verified, round((time.perf_counter() - t0) * 1000.0, 2)
+            except Exception:
+                if attempt < self.max_retries and self.retry_backoff_seconds > 0.0:
+                    time.sleep(self.retry_backoff_seconds * (attempt + 1))
+
         cleaned, _ = sanitize_noisy_instruction(instruction)
         return cleaned, round((time.perf_counter() - t0) * 1000.0, 2)
 
@@ -483,38 +498,25 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
             payload.setdefault("modalities", ["text"])
             payload.setdefault("enable_thinking", False)
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+        last_exc: Exception | None = None
+        diagnosis: VLMDiagnosis | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                raw_content = self._call_chat_completion(payload, timeout=self.timeout_seconds)
+                parsed = json.loads(_extract_json_block(raw_content))
+                diagnosis = _postprocess_diagnosis(VLMDiagnosis.model_validate(parsed), instruction)
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < self.max_retries and self.retry_backoff_seconds > 0.0:
+                    time.sleep(self.retry_backoff_seconds * (attempt + 1))
 
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                if self.stream:
-                    with client.stream(
-                        "POST",
-                        f"{self.base_url}/chat/completions",
-                        json=payload,
-                        headers=headers,
-                    ) as resp:
-                        resp.raise_for_status()
-                        raw_content = parse_sse_text_chunks(resp.iter_lines())
-                else:
-                    resp = client.post(
-                        f"{self.base_url}/chat/completions",
-                        json=payload,
-                        headers=headers,
-                    )
-                    resp.raise_for_status()
-                    raw_content = resp.json()["choices"][0]["message"]["content"]
-
-            parsed = json.loads(_extract_json_block(raw_content))
-            diagnosis = _postprocess_diagnosis(VLMDiagnosis.model_validate(parsed), instruction)
-        except Exception as exc:
+        if diagnosis is None:
+            exc_name = type(last_exc).__name__ if last_exc is not None else "UnknownError"
             diagnosis = VLMDiagnosis(
                 failure_detected=True,
                 failure_type=FailureType.GRASP_MISS,
-                root_cause=f"VLM fallback ({type(exc).__name__}): triggering safe retreat retry.",
+                root_cause=f"VLM fallback ({exc_name}): triggering safe retreat retry.",
                 recovery_primitive=RecoveryPrimitive.RETREAT_AND_RETRY,
                 refined_prompt=None,
                 confidence=0.70,
