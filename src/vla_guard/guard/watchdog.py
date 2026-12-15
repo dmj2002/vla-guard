@@ -34,6 +34,15 @@ class WatchdogConfig(BaseModel):
     confinement_window: int = Field(default=52, ge=16)
     confinement_seconds: float | None = Field(default=None, gt=0.0)
     confinement_max_bbox_diag: float = Field(default=0.055, gt=0.0)
+    enable_efficiency_check: bool = True
+    confinement_min_path_length: float = Field(default=0.10, gt=0.0)
+    confinement_max_efficiency: float = Field(default=0.16, gt=0.0, lt=1.0)
+    efficiency_max_bbox_diag: float = Field(default=0.10, gt=0.0)
+    enable_visual_stagnation: bool = True
+    visual_stagnation_window: int = Field(default=48, ge=16)
+    visual_stagnation_max_diff: float = Field(default=3.0, gt=0.0)
+    visual_stagnation_max_ee_disp: float = Field(default=0.085, gt=0.0)
+    visual_min_frame_std: float = Field(default=5.0, ge=0.0)
 
     def effective_window_size(self) -> int:
         if self.window_seconds is not None:
@@ -71,6 +80,12 @@ class KinematicWatchdog:
         self._long_ee_history: deque[np.ndarray] = deque(maxlen=self._confinement_window)
         self._long_qpos_history: deque[np.ndarray] = deque(maxlen=self._confinement_window)
         self._long_gripper_history: deque[float] = deque(maxlen=self._confinement_window)
+        self._visual_thumb_history: deque[np.ndarray] = deque(
+            maxlen=self.config.visual_stagnation_window
+        )
+        self._visual_ee_history: deque[np.ndarray] = deque(
+            maxlen=self.config.visual_stagnation_window
+        )
         self._cmd_norm_history: deque[float] = deque(maxlen=self.config.action_mismatch_window)
         self._step_disp_history: deque[float] = deque(maxlen=self.config.action_mismatch_window)
         self._last_alert_step: int = -10_000
@@ -87,6 +102,8 @@ class KinematicWatchdog:
         self._long_ee_history.clear()
         self._long_qpos_history.clear()
         self._long_gripper_history.clear()
+        self._visual_thumb_history.clear()
+        self._visual_ee_history.clear()
         self._cmd_norm_history.clear()
         self._step_disp_history.clear()
         self._last_alert_step = -10_000
@@ -102,6 +119,8 @@ class KinematicWatchdog:
         self._long_ee_history.clear()
         self._long_qpos_history.clear()
         self._long_gripper_history.clear()
+        self._visual_thumb_history.clear()
+        self._visual_ee_history.clear()
         self._cmd_norm_history.clear()
         self._step_disp_history.clear()
         self._had_object_grip = False
@@ -130,6 +149,12 @@ class KinematicWatchdog:
         self._gripper_history.append(obs.gripper_width)
         self._long_gripper_history.append(obs.gripper_width)
         self._min_z_seen = min(self._min_z_seen, float(ee[2]))
+
+        if self.config.enable_visual_stagnation:
+            thumb = self._extract_visual_thumb(obs)
+            if thumb is not None:
+                self._visual_thumb_history.append(thumb)
+                self._visual_ee_history.append(ee)
 
         was_holding = self._had_object_grip
         if 0.12 <= obs.gripper_width <= 0.85:
@@ -266,7 +291,7 @@ class KinematicWatchdog:
                 ),
             )
 
-        # 3b. Medium-horizon workspace confinement (catches slow hovering/wandering before timeout)
+        # 3b. Medium-horizon workspace confinement & low-efficiency wandering check
         if (
             self.config.enable_confinement_check
             and len(self._long_ee_history) >= self._confinement_window
@@ -294,6 +319,61 @@ class KinematicWatchdog:
                         f"3D bbox over {self._confinement_window} steps (hover/slow-drift stall)."
                     ),
                 )
+            if self.config.enable_efficiency_check and not long_grip_transition:
+                long_diffs = np.diff(long_pts, axis=0)
+                long_path = float(np.sum(np.linalg.norm(long_diffs, axis=1)))
+                long_net = float(np.linalg.norm(long_pts[-1] - long_pts[0]))
+                efficiency = long_net / max(long_path, 1e-6)
+                if (
+                    bbox_diag <= self.config.efficiency_max_bbox_diag
+                    and long_path >= self.config.confinement_min_path_length
+                    and efficiency < self.config.confinement_max_efficiency
+                ):
+                    return self._emit(
+                        step=obs.step,
+                        trigger=WatchdogTrigger.OSCILLATION,
+                        score=1.0 / max(efficiency, 1e-4),
+                        details=(
+                            f"Low-efficiency wandering over {self._confinement_window} steps: "
+                            f"net={long_net:.3f}m / path={long_path:.3f}m "
+                            f"(eff={efficiency:.2f} < "
+                            f"{self.config.confinement_max_efficiency:.2f})."
+                        ),
+                    )
+
+        # 3c. Zero-privilege visual frame-change stagnation (catches slow hovering/rim jams early)
+        if (
+            self.config.enable_visual_stagnation
+            and len(self._visual_thumb_history) >= self.config.visual_stagnation_window
+        ):
+            v_g = list(self._long_gripper_history)[-self.config.visual_stagnation_window :]
+            v_grip_transition = (max(v_g) - min(v_g)) > 0.25 if v_g else False
+            v_ee_pts = np.stack(list(self._visual_ee_history), axis=0)
+            v_ee_net = float(np.linalg.norm(v_ee_pts[-1] - v_ee_pts[0]))
+            endpoint_diff = float(
+                np.mean(np.abs(self._visual_thumb_history[-1] - self._visual_thumb_history[0]))
+            )
+            mid_idx = len(self._visual_thumb_history) // 2
+            mid_diff = float(
+                np.mean(
+                    np.abs(self._visual_thumb_history[-1] - self._visual_thumb_history[mid_idx])
+                )
+            )
+            if (
+                not v_grip_transition
+                and v_ee_net <= self.config.visual_stagnation_max_ee_disp
+                and endpoint_diff <= self.config.visual_stagnation_max_diff
+                and mid_diff <= self.config.visual_stagnation_max_diff
+            ):
+                return self._emit(
+                    step=obs.step,
+                    trigger=WatchdogTrigger.STAGNATION,
+                    score=endpoint_diff,
+                    details=(
+                        f"Visual-kinematic stagnation over {self.config.visual_stagnation_window} "
+                        f"steps: mean frame delta={endpoint_diff:.2f}, EE net={v_ee_net:.4f}m."
+                    ),
+                )
 
         # 4. Per-attempt progress timeout check (measured relative to last recovery start)
         attempt_elapsed = obs.step - self._attempt_start_step
@@ -310,6 +390,21 @@ class KinematicWatchdog:
             )
 
         return None
+
+    def _extract_visual_thumb(self, obs: Observation) -> np.ndarray | None:
+        frame = obs.rgb_wrist if obs.rgb_wrist is not None else obs.rgb_overview
+        if frame is None:
+            return None
+        arr = np.asarray(frame, dtype=np.float32)
+        if arr.ndim < 2 or arr.shape[0] < 8 or arr.shape[1] < 8:
+            return None
+        gray = arr.mean(axis=2) if arr.ndim == 3 else arr
+        if float(np.std(gray)) < self.config.visual_min_frame_std:
+            return None
+        h, w = gray.shape[0], gray.shape[1]
+        y_idx = np.linspace(0, h - 1, 16, dtype=np.int32)
+        x_idx = np.linspace(0, w - 1, 16, dtype=np.int32)
+        return gray[np.ix_(y_idx, x_idx)]
 
     def _emit(
         self,

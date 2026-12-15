@@ -56,10 +56,17 @@ Guidelines:
   the basket, or drawer already open), list it in "completed_subgoals" and set "sub_goal_prompt"
   to ONLY the remaining standalone stage (naming the explicit object, NEVER "place it...").
   NEVER mark "pick up X" as completed because open-gripper recovery releases any held item.
-- GRASP-PRESERVING LOCAL UNSTICK: If gripper_state is HOLDING_OBJECT and the arm collided with
-  a basket rim, drawer edge, or mug handle while placing (failure_type=COLLISION_STUCK),
-  set "preserve_grasp": true and choose "MICRO_OFFSET_RETRY" with a small upward/lateral
-  "spatial_offset_xyz" (e.g. [0.0, 0.0, 0.08]) so the robot lifts free WITHOUT dropping the object!
+- GRASP-PRESERVING LOCAL UNSTICK & GUIDED PLACE:
+  - If gripper_state is HOLDING_OBJECT and the arm collided with a basket rim, drawer edge, or
+    obstacle while carrying (failure_type=COLLISION_STUCK), set "preserve_grasp": true and choose
+    "MICRO_OFFSET_RETRY" with an upward/lateral "spatial_offset_xyz" (e.g. [0.0, 0.0, 0.08]) OR
+    supply the destination container's "target_bbox_norm" so the robot lifts free and moves over
+    the goal WITHOUT dropping the object!
+  - If gripper_state is HOLDING_OBJECT and the held object is ALREADY positioned directly over or
+    resting on the target plate/basket/stove rim (especially if a previous preserve_grasp lift
+    already failed at the same location), choose "PLACE_AND_RELEASE" (with "preserve_grasp": false)
+    so the robot gently seats the object, releases its gripper, lifts clear, and transitions to
+    any remaining "sub_goal_prompt"!
 - Choose "ABORT_SAFE" ONLY if the target object clearly fell off the table out of reach or
   sensors failed permanently (failure_type="UNRECOVERABLE"). NEVER choose "ABORT_SAFE" for a
   recoverable collision or grasp miss while target objects remain on the table!
@@ -71,7 +78,7 @@ Respond ONLY with a valid JSON object matching this exact schema:
   "failure_type": "NONE|GRASP_MISS|SLIP_DROP|COLLISION_STUCK|WRONG_OBJECT|UNRECOVERABLE",
   "root_cause": "<concise 1-sentence visual/physical explanation>",
   "recovery_primitive":
-    "CONTINUE|RETREAT_AND_RETRY|RE_PROMPT|MICRO_OFFSET_RETRY|VISUAL_SERVO_PREGRASP|ABORT_SAFE",
+    "CONTINUE|RETREAT_AND_RETRY|RE_PROMPT|MICRO_OFFSET_RETRY|VISUAL_SERVO_PREGRASP|PLACE_AND_RELEASE|ABORT_SAFE",
   "refined_prompt": "<cleaned core instruction or null>",
   "spatial_offset_xyz": [0.0, 0.0, 0.0] or null,
   "target_bbox_norm": [ymin, xmin, ymax, xmax] or null,
@@ -210,6 +217,11 @@ _PRIMITIVE_ALIASES: dict[str, str] = {
     "VISUAL_SERVO": "VISUAL_SERVO_PREGRASP",
     "PREGRASP": "VISUAL_SERVO_PREGRASP",
     "VISUAL_SERVO_PREGRASP": "VISUAL_SERVO_PREGRASP",
+    "PLACE_AND_RELEASE": "PLACE_AND_RELEASE",
+    "PLACE_RELEASE": "PLACE_AND_RELEASE",
+    "RELEASE_AND_RETREAT": "PLACE_AND_RELEASE",
+    "DROP_AND_RETREAT": "PLACE_AND_RELEASE",
+    "GUIDED_PLACE": "PLACE_AND_RELEASE",
     "ABORT": "ABORT_SAFE",
     "ABORT_SAFE": "ABORT_SAFE",
 }

@@ -33,6 +33,14 @@ watchdog:
   enable_confinement_check: true
   confinement_window: 52
   confinement_max_bbox_diag: 0.055
+  enable_efficiency_check: true
+  confinement_min_path_length: 0.10
+  confinement_max_efficiency: 0.16
+  efficiency_max_bbox_diag: 0.10
+  enable_visual_stagnation: true
+  visual_stagnation_window: 48
+  visual_stagnation_max_diff: 3.0
+  visual_stagnation_max_ee_disp: 0.085
 
 vlm_reasoner:
   provider: openai_compatible
@@ -43,7 +51,7 @@ vlm_reasoner:
   prompt_context: ""
 
 recovery_fsm:
-  max_retries_per_episode: 3
+  max_retries_per_episode: 4
   retreat_height_delta: 0.12
   retreat_steps: 6
   reanchor_steps: 14
@@ -53,6 +61,9 @@ recovery_fsm:
   max_spatial_offset: 0.12
   enable_multi_anchor_escalation: true
   guard_premature_abort: true
+  guard_first_attempt_release: true
+  enable_anti_repeat_escalation: true
+  repeat_site_radius: 0.065
   pregrasp_hover_clearance: 0.09
   joint_step_limit: 0.08
   joint_tolerance: 0.03
