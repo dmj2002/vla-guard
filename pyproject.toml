@@ -84,9 +84,10 @@ sim-maniskill = [
     "gymnasium>=0.29.1",
     "mani-skill>=3.0.0b10",
 ]
+# SimplerEnv itself is not published on PyPI; install it from source alongside this extra:
+#   pip install git+https://github.com/simpler-env/SimplerEnv.git
 sim-simpler = [
     "gymnasium>=0.29.1",
-    "simpler-env>=0.1.0",
 ]
 dashboard = [
     "pandas>=2.2.0",
