@@ -82,6 +82,20 @@ class GymnasiumSandboxEnv(BaseSandboxEnv):
         self._detected_action_dim = 4
         self._camera_names: list[str] = ["overview"]
 
+        # Auto-configure embodiment defaults for well-known Gymnasium manipulation suites
+        lower_id = (env_id or "").lower()
+        if "aloha" in lower_id:
+            self._detected_action_dim = 14
+            self._control_mode = ControlMode.JOINT_POS
+            self._control_hz = 50.0
+            self._gripper_open_val = 1.0
+            self._gripper_close_val = 0.0
+            self._camera_names = ["top", "overview"]
+        elif "pusht" in lower_id:
+            self._detected_action_dim = 2
+            self._control_mode = ControlMode.ABS_EEF_POSE
+            self._control_hz = 10.0
+
     @property
     def action_dim(self) -> int:  # type: ignore[override]
         return self._detected_action_dim
@@ -128,7 +142,18 @@ class GymnasiumSandboxEnv(BaseSandboxEnv):
             ) from exc
 
         target_id = self.env_id or task
+        if target_id.startswith("gym_aloha/"):
+            with contextlib.suppress(ImportError):
+                import gym_aloha  # noqa: F401
+        elif target_id.startswith("gym_pusht/"):
+            with contextlib.suppress(ImportError):
+                import gym_pusht  # noqa: F401
         kwargs = dict(self.env_kwargs)
+        if target_id.startswith("gym_aloha/"):
+            if "obs_type" not in kwargs:
+                kwargs["obs_type"] = "pixels_agent_pos"
+            if "max_episode_steps" not in kwargs and self.max_steps > 0:
+                kwargs["max_episode_steps"] = self.max_steps
         if self.render_mode and "render_mode" not in kwargs:
             kwargs["render_mode"] = self.render_mode
         return gym.make(target_id, **kwargs)
@@ -194,8 +219,23 @@ class GymnasiumSandboxEnv(BaseSandboxEnv):
 
         if isinstance(raw_obs, dict):
             # Extract camera images if present in dict observation
+            if isinstance(raw_obs.get("pixels"), dict):
+                for cam_k, cam_v in raw_obs["pixels"].items():
+                    if cam_v is not None:
+                        images[str(cam_k)] = _to_numpy(cam_v).astype(np.uint8)
+                if "overview" not in images:
+                    if "top" in images:
+                        images["overview"] = images["top"]
+                    elif images:
+                        images["overview"] = next(iter(images.values()))
             for key in ("rgb_overview", "overview", "image", "agentview_image", "pixels"):
-                if key in raw_obs and raw_obs[key] is not None:
+                if "overview" in images:
+                    break
+                if (
+                    key in raw_obs
+                    and raw_obs[key] is not None
+                    and not isinstance(raw_obs[key], dict)
+                ):
                     images["overview"] = _to_numpy(raw_obs[key]).astype(np.uint8)
                     break
             for key in ("rgb_wrist", "wrist", "hand_image", "eye_in_hand_image"):
@@ -208,6 +248,14 @@ class GymnasiumSandboxEnv(BaseSandboxEnv):
                         images[str(cam_k)] = _to_numpy(cam_v).astype(np.uint8)
 
             # Extract proprioception
+            if "agent_pos" in raw_obs and raw_obs["agent_pos"] is not None:
+                arr = _to_numpy(raw_obs["agent_pos"]).ravel()
+                qpos = arr.astype(float).tolist()
+                state_vec = list(qpos)
+                if arr.size >= 3:
+                    ee_pos = (float(arr[0]), float(arr[1]), float(arr[2]))
+                if arr.size == 14:
+                    gripper_width = float(np.clip(0.5 * (arr[6] + arr[13]), 0.0, 1.0))
             if "ee_pos" in raw_obs:
                 arr = _to_numpy(raw_obs["ee_pos"]).ravel()
                 if arr.size >= 3:

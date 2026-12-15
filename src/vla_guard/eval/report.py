@@ -346,6 +346,7 @@ def render_portfolio_html(
     v1_recovery_metrics: list[ModeMetrics] | None = None,
     per_suite_v2: dict[str, Any] | None = None,
     per_suite_v1: dict[str, Any] | None = None,
+    cross_generalization_runs: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render the unified multi-phase GitHub Pages showcase portal."""
     display_recovery = list(recovery_metrics)
@@ -440,6 +441,64 @@ def render_portfolio_html(
         else "N/A"
     )
     vlm_calls_str = f"{ours.avg_vlm_calls:.2f} calls/ep" if ours is not None else "Event-triggered"
+
+    cross_gen_section_html = ""
+    if cross_generalization_runs:
+        cg_rows: list[str] = []
+        for item in cross_generalization_runs:
+            cg_rows.append(
+                f"""
+                <tr>
+                  <td><strong>{escape(str(item["stack"]))}</strong></td>
+                  <td>{escape(str(item["embodiment"]))}</td>
+                  <td><code>{escape(str(item["control_space"]))}</code></td>
+                  <td>{escape(str(item["policy"]))}</td>
+                  <td>{escape(str(item["clean_sr"]))}</td>
+                  <td>{escape(str(item["ood_sr"]))}</td>
+                  <td>{escape(str(item["naive_sr"]))}</td>
+                  <td style="color:#34d399; font-weight:700;">{escape(str(item["guard_sr"]))}</td>
+                  <td style="color:#34d399; font-weight:700;">{escape(str(item["gain"]))}</td>
+                  <td>{escape(str(item["vlm_calls"]))}</td>
+                </tr>
+                """
+            )
+        cross_gen_section_html = f"""
+        <section class="card" id="crossgen">
+          <div class="sec-head">
+            <h2>Cross-Model, Cross-Control-Space &amp; Cross-Environment Generalization</h2>
+            <span class="chip">3 Policy Backbones · 3 Control Spaces · 2 Simulators (Real 3D)</span>
+          </div>
+          <p class="sec-desc">
+            Zero-retraining transfer of the exact same <code>RobotSpec</code>-driven PerceptionGate,
+            frequency-invariant Watchdog, live <code>qwen3.8-omni-flash</code> reasoner, and
+            control-space-agnostic RecoveryFSM across <strong>SmolVLA</strong>
+            (<code>DELTA_EEF_OSC</code>), <strong>X-VLA / Florence-2</strong>
+            (<code>ABS_EEF_POSE</code> + 6D rotation), and <strong>ACT CVAE</strong> on
+            <strong>ALOHA 14-DoF Bimanual</strong> (<code>JOINT_POS</code> @ 50 Hz).
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Benchmark</th>
+                  <th>Simulator &amp; Embodiment</th>
+                  <th>Control Space</th>
+                  <th>Policy (VRAM)</th>
+                  <th>Clean</th>
+                  <th>OOD No-Guard</th>
+                  <th>Naive Retry</th>
+                  <th>VLA-Guard</th>
+                  <th>Gain</th>
+                  <th>VLM / Ep</th>
+                </tr>
+              </thead>
+              <tbody>
+                {"".join(cg_rows)}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        """
 
     stress_drop_str = "100% → 0%"
     stress_section_html = ""
@@ -736,21 +795,22 @@ def render_portfolio_html(
   <div class="container">
     <header>
       <span class="badge">
-        VLA-Guard v2.2 · Multi-Env / Multi-VLA / Multi-VLM Closed-Loop Recovery
+        VLA-Guard v2.3 · Cross-Model / Cross-Env / Cross-Control-Space Recovery
       </span>
       <h1>{escape(title)}</h1>
       <p class="sub">
         Plugin-Driven OOD Stress-Testing Sandbox &amp; Proactive + Multi-Scale Fast-Slow VLM
-        Closed-Loop Failure Recovery across <strong>LIBERO</strong>, <strong>ManiSkill3</strong>,
-        <strong>SimplerEnv</strong>, <strong>Gymnasium</strong>, and <strong>ROS2</strong>
-        (all 40 LIBERO tasks: <code>0.0% → 20.0% (v1) → 65.0% (v2.1) → 72.5% (v2.2)</code>).
+        Closed-Loop Failure Recovery verified in real 3D across <strong>SmolVLA + LIBERO</strong>
+        (<code>0.0% → 72.5%</code>), <strong>X-VLA + LIBERO</strong> (<code>0.0% → 80.0%</code>),
+        and <strong>ACT + ALOHA 14-DoF Bimanual</strong> (<code>20.0% → 70.0%</code>).
       </p>
       <div class="nav-row">
         <a class="btn btn-primary" href="{escape(repo_url)}" target="_blank" rel="noopener">
           View Source on GitHub →
         </a>
         <a class="btn" href="#gallery">3D Video Gallery</a>
-        <a class="btn" href="#phase3">Full 40-Task v2.1 Ablation</a>
+        <a class="btn" href="#phase3">Full 40-Task LIBERO</a>
+        <a class="btn" href="#crossgen">Cross-Model &amp; Cross-Env</a>
         <a class="btn" href="#plugins">Multi-Backend Plugins</a>
         <a class="btn" href="#vlm">VLM Diagnosis Card</a>
         <a class="btn" href="#phase2">4D OOD Matrix</a>
@@ -836,6 +896,8 @@ def render_portfolio_html(
       {_table_wrapper(rec_table)}
       {per_suite_table_html}
     </section>
+
+    {cross_gen_section_html}
 
     <section class="card" id="plugins">
       <div class="sec-head">

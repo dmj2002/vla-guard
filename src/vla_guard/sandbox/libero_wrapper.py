@@ -28,6 +28,33 @@ def quat_to_axis_angle(quat_xyzw: np.ndarray) -> np.ndarray:
     return (q[:3] / den) * angle
 
 
+def _rotmat_to_axis_angle_exact(rot_mat: np.ndarray) -> np.ndarray:
+    """Sign-exact 3x3 rotation matrix -> 3D axis-angle (safe at theta == pi)."""
+    m = np.asarray(rot_mat, dtype=np.float64).reshape(3, 3)
+    tr = float(m[0, 0] + m[1, 1] + m[2, 2])
+    if tr > 0.0:
+        s = math.sqrt(tr + 1.0) * 2.0
+        q = np.array(
+            [(m[2, 1] - m[1, 2]) / s, (m[0, 2] - m[2, 0]) / s, (m[1, 0] - m[0, 1]) / s, 0.25 * s]
+        )
+    elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
+        s = math.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2]) * 2.0
+        q = np.array(
+            [0.25 * s, (m[0, 1] + m[1, 0]) / s, (m[0, 2] + m[2, 0]) / s, (m[2, 1] - m[1, 2]) / s]
+        )
+    elif m[1, 1] > m[2, 2]:
+        s = math.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2]) * 2.0
+        q = np.array(
+            [(m[0, 1] + m[1, 0]) / s, 0.25 * s, (m[1, 2] + m[2, 1]) / s, (m[0, 2] - m[2, 0]) / s]
+        )
+    else:
+        s = math.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1]) * 2.0
+        q = np.array(
+            [(m[0, 2] + m[2, 0]) / s, (m[1, 2] + m[2, 1]) / s, 0.25 * s, (m[1, 0] - m[0, 1]) / s]
+        )
+    return quat_to_axis_angle(q)
+
+
 def normalize_franka_gripper(gripper_qpos: np.ndarray) -> float:
     """Normalize Franka Emika Panda finger qpos into [0.0 (closed), 1.0 (open)]."""
     arr = np.asarray(gripper_qpos, dtype=np.float64).ravel()
@@ -56,17 +83,18 @@ class LiberoSandboxEnv(BaseSandboxEnv):
 
     @property
     def robot_spec(self) -> RobotSpec:
+        is_abs = self._control_mode == ControlMode.ABS_EEF_POSE
         return RobotSpec(
             name="franka_panda_osc_pose",
-            control_mode=ControlMode.DELTA_EEF_OSC,
+            control_mode=self._control_mode,
             control_hz=20.0,
             action_dim=self.action_dim,
             arm_count=1,
             gripper_indices=[-1],
             gripper_open_val=self.gripper_open_cmd,
             gripper_close_val=1.0,
-            retreat_action_scale=self.retreat_action_scale,
-            reanchor_p_gain=self.reanchor_p_gain,
+            retreat_action_scale=0.04 if is_abs else self.retreat_action_scale,
+            reanchor_p_gain=1.0 if is_abs else self.reanchor_p_gain,
             ori_p_gain=2.5,
             ori_action_clip=0.5,
             camera_names=["overview", "wrist"],
@@ -81,6 +109,7 @@ class LiberoSandboxEnv(BaseSandboxEnv):
         max_steps: int = 300,
         rotate_180: bool = True,
         settle_steps: int = 10,
+        control_mode: ControlMode | str = ControlMode.DELTA_EEF_OSC,
         env_factory: Callable[[str, int], tuple[Any, str]] | None = None,
     ) -> None:
         self.suite_name = suite_name
@@ -88,6 +117,11 @@ class LiberoSandboxEnv(BaseSandboxEnv):
         self.max_steps = max_steps
         self.rotate_180 = rotate_180
         self.settle_steps = settle_steps
+        self._control_mode = (
+            control_mode
+            if isinstance(control_mode, ControlMode)
+            else ControlMode(str(control_mode).strip().lower())
+        )
         self._env_factory = env_factory
 
         self._env: Any = None
@@ -165,6 +199,14 @@ class LiberoSandboxEnv(BaseSandboxEnv):
             raw_obs = {}
             for _ in range(self.settle_steps):
                 raw_obs, _, _, _ = self._env.step(dummy)
+            if self._control_mode == ControlMode.ABS_EEF_POSE:
+                robots = getattr(self._env, "robots", None) or getattr(
+                    getattr(self._env, "env", None), "robots", None
+                )
+                if robots:
+                    for robot in robots:
+                        if hasattr(robot, "controller"):
+                            robot.controller.use_delta = False
 
         self._step = 0
         self._slip_override_steps = 0
@@ -269,17 +311,34 @@ class LiberoSandboxEnv(BaseSandboxEnv):
         if wrist is not None:
             images["wrist"] = wrist
 
+        ee_ori_mat = None
+        robots = getattr(self._env, "robots", None) or getattr(
+            getattr(self._env, "env", None), "robots", None
+        )
+        if robots and hasattr(robots[0], "controller"):
+            mat = getattr(robots[0].controller, "ee_ori_mat", None)
+            if mat is not None:
+                ee_ori_mat = np.asarray(mat, dtype=np.float64).tolist()
+
+        # In ABS_EEF_POSE mode, express ee_ori in the exact controller.ee_ori_mat frame used by
+        # robosuite OSC_POSE(use_delta=False) so PerceptionGate hold & RecoveryFSM match 1:1.
+        if self._control_mode == ControlMode.ABS_EEF_POSE and ee_ori_mat is not None:
+            ee_ori_vec = _rotmat_to_axis_angle_exact(np.asarray(ee_ori_mat, dtype=np.float64))
+        else:
+            ee_ori_vec = axis_angle
+
         return Observation(
             step=self._step,
             instruction=self._task_language,
             ee_pos=(float(ee_pos_arr[0]), float(ee_pos_arr[1]), float(ee_pos_arr[2])),
-            ee_ori=(float(axis_angle[0]), float(axis_angle[1]), float(axis_angle[2])),
+            ee_ori=(float(ee_ori_vec[0]), float(ee_ori_vec[1]), float(ee_ori_vec[2])),
             gripper_width=gripper_width,
             rgb_overview=overview,
             rgb_wrist=wrist,
             images=images,
             metadata={
                 "state": state_8d,
+                "ee_ori_mat": ee_ori_mat,
                 "suite_name": self.suite_name,
                 "grasped": 0.12 <= gripper_width <= 0.82,
             },

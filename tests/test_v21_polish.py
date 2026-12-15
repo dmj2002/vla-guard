@@ -416,6 +416,6 @@ def test_loader_comparison_attribution_and_v21_portfolio_html(tmp_path: Path) ->
         },
     )
     assert "VLA-Guard v1" in html
-    assert "VLA-Guard v2.2" in html
+    assert "VLA-Guard v2.3" in html
     assert "+70.0 pp" in html
     assert "Multi-Environment, Multi-VLA" in html

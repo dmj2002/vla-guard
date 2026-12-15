@@ -1,0 +1,126 @@
+experiment_name: aloha_act_cross_env_ablation
+seed: 0
+backend: gym
+env_id: gym_aloha/AlohaTransferCube-v0
+suite: aloha_transfer_cube
+max_steps: 450
+policy: act
+model_id: lerobot/act_aloha_sim_transfer_cube_human
+device: cuda
+dtype: float32
+policy_kwargs:
+  chunk_return_steps: 1
+output_dir: outputs/aloha_act_ablation
+
+# Cross-Environment + Cross-Embodiment + Cross-Architecture Benchmark:
+#   - Simulator/Embodiment: ALOHA 14-DoF Bimanual ViperX (MuJoCo / dm_control, 50 Hz, JOINT_POS)
+#   - Policy Architecture:  LeRobot ACT (CVAE Transformer, 197 MiB VRAM)
+#   - Slow-Path VLM:        Live qwen3.8-omni-flash (zero-shot transfer across embodiments)
+
+perception_gate:
+  enabled: true
+  # Calibrated for ALOHA's dark studio tabletop (clean brightness ~0.156, dark_ratio ~0.55)
+  min_brightness: 0.08
+  max_dark_pixel_ratio: 0.80
+  dark_pixel_threshold: 18
+  max_hold_steps: 85
+  enable_auto_exposure: false
+
+watchdog:
+  control_hz: 50.0
+  window_seconds: 0.8
+  cooldown_seconds: 1.6
+  stagnation_min_displacement: 0.008
+  joint_stagnation_min_norm: 0.03
+  oscillation_path_ratio: 3.5
+  oscillation_min_path_length: 0.08
+  max_step_timeout_ratio: 0.68
+  enable_action_mismatch: false
+  enable_confinement_check: true
+  confinement_seconds: 2.5
+  confinement_max_bbox_diag: 0.045
+  enable_efficiency_check: false
+  enable_visual_stagnation: true
+  visual_stagnation_window: 90
+  visual_stagnation_max_diff: 2.0
+
+recovery_fsm:
+  max_retries_per_episode: 3
+  retreat_steps: 4
+  reanchor_steps: 16
+  adaptive_reanchor: true
+  max_reanchor_steps: 35
+  joint_step_limit: 0.08
+  joint_tolerance: 0.03
+  flush_action_chunk_on_recovery: true
+  abort_on_unrecoverable: true
+  guard_premature_abort: true
+
+vlm_reasoner:
+  provider: openai_compatible
+  timeout_seconds: 30.0
+  min_confidence: 0.55
+  prompt_context: "ALOHA 14-DoF bimanual ViperX robot (50 Hz joint-position control) transferring a red cube from the right arm to the left arm."
+
+seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+task: "transfer the red cube from the right arm to the left arm"
+
+conditions:
+  - name: clean_baseline
+    guard_mode: disabled
+    perturbation:
+      enabled: false
+
+  - name: ood_no_guard
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.92
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 60
+      control:
+        enabled: true
+        action_delay_steps: 4
+        action_noise_std: 0.25
+        frame_drop_prob: 0.40
+        active_until_step: 60
+
+  - name: naive_retry
+    guard_mode: naive_retry
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.92
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 60
+      control:
+        enabled: true
+        action_delay_steps: 4
+        action_noise_std: 0.25
+        frame_drop_prob: 0.40
+        active_until_step: 60
+
+  - name: full_vla_guard
+    guard_mode: full_vla_guard
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.92
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 60
+      control:
+        enabled: true
+        action_delay_steps: 4
+        action_noise_std: 0.25
+        frame_drop_prob: 0.40
+        active_until_step: 60

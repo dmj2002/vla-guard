@@ -10,8 +10,61 @@ from typing import Any
 
 import numpy as np
 
+from vla_guard.guard.recovery_fsm import _axis_angle_to_rotmat
 from vla_guard.policy_server.base import BasePolicy
 from vla_guard.schemas import ActionChunk, Observation
+
+_IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
+_IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
+
+
+def _rotmat_to_quat_xyzw(R: np.ndarray) -> np.ndarray:
+    """Sign-exact rotation matrix -> unit quaternion [x, y, z, w] (safe at theta == pi)."""
+    m = np.asarray(R, dtype=np.float64)
+    tr = float(m[0, 0] + m[1, 1] + m[2, 2])
+    if tr > 0.0:
+        s = np.sqrt(tr + 1.0) * 2.0
+        w = 0.25 * s
+        x = (m[2, 1] - m[1, 2]) / s
+        y = (m[0, 2] - m[2, 0]) / s
+        z = (m[1, 0] - m[0, 1]) / s
+    elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
+        s = np.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2]) * 2.0
+        w = (m[2, 1] - m[1, 2]) / s
+        x = 0.25 * s
+        y = (m[0, 1] + m[1, 0]) / s
+        z = (m[0, 2] + m[2, 0]) / s
+    elif m[1, 1] > m[2, 2]:
+        s = np.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2]) * 2.0
+        w = (m[0, 2] - m[2, 0]) / s
+        x = (m[0, 1] + m[1, 0]) / s
+        y = 0.25 * s
+        z = (m[1, 2] + m[2, 1]) / s
+    else:
+        s = np.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1]) * 2.0
+        w = (m[1, 0] - m[0, 1]) / s
+        x = (m[0, 2] + m[2, 0]) / s
+        y = (m[1, 2] + m[2, 1]) / s
+        z = 0.25 * s
+    q = np.array([x, y, z, w], dtype=np.float64)
+    return q / max(float(np.linalg.norm(q)), 1e-12)
+
+
+def _rot6d_to_axis_angle(rot6d: np.ndarray) -> np.ndarray:
+    """Gram-Schmidt orthonormalize 6D rotation [col1(3), col2(3)] -> sign-exact 3D axis-angle."""
+    a1 = np.asarray(rot6d[:3], dtype=np.float64)
+    a2 = np.asarray(rot6d[3:6], dtype=np.float64)
+    b1 = a1 / (float(np.linalg.norm(a1)) + 1e-6)
+    b2_orth = a2 - float(np.dot(b1, a2)) * b1
+    b2 = b2_orth / (float(np.linalg.norm(b2_orth)) + 1e-6)
+    b3 = np.cross(b1, b2)
+    rot_mat = np.stack([b1, b2, b3], axis=1)
+    q = _rotmat_to_quat_xyzw(rot_mat)
+    w = float(np.clip(q[3], -1.0, 1.0))
+    den = float(np.sqrt(max(0.0, 1.0 - w * w)))
+    if den < 1e-6:
+        return np.zeros(3, dtype=np.float64)
+    return (q[:3] / den) * (2.0 * float(np.arccos(w)))
 
 
 def _resolve_lerobot_policy_cls(policy_type: str | None, model_id: str) -> tuple[Any, str]:
@@ -41,7 +94,17 @@ def _resolve_lerobot_policy_cls(policy_type: str | None, model_id: str) -> tuple
 
     if not resolved_type:
         lower_id = model_id.lower()
-        for cand in ("smolvla", "pi0fast", "pi0", "act", "diffusion", "vqbet", "tdmpc"):
+        for cand in (
+            "smolvla",
+            "xvla",
+            "pi05",
+            "pi0fast",
+            "pi0",
+            "act",
+            "diffusion",
+            "vqbet",
+            "tdmpc",
+        ):
             if cand in lower_id:
                 resolved_type = cand
                 break
@@ -124,6 +187,7 @@ class LeRobotPolicyAdapter(BasePolicy):
         self._postprocess: Any = None
         self._image_keys: list[str] = []
         self._state_key: str = "observation.state"
+        self._is_xvla_ee6d: bool = False
         self.action_dim: int = 7
         self._action_queue: deque[list[float]] = deque()
 
@@ -179,6 +243,12 @@ class LeRobotPolicyAdapter(BasePolicy):
             shape = getattr(act_feat, "shape", None) if act_feat is not None else None
             if shape and len(shape) >= 1:
                 self.action_dim = int(shape[-1])
+        self._is_xvla_ee6d = (
+            self.policy_type == "xvla" and getattr(cfg, "action_mode", "") == "ee6d"
+        )
+        if self._is_xvla_ee6d:
+            self.action_dim = 7
+            self.control_mode = "abs_eef_pose"
 
     def reset(self) -> None:
         self._action_queue.clear()
@@ -203,11 +273,24 @@ class LeRobotPolicyAdapter(BasePolicy):
         batch: dict[str, Any] = {"task": [instruction]}
         available_images = obs.all_images()
 
-        def _img_to_tensor(arr: np.ndarray | None) -> Any:
+        def _img_to_tensor(arr: np.ndarray | None, normalize_imagenet: bool = False) -> Any:
+            target_hw = (224, 224) if self._is_xvla_ee6d else None
             if arr is None:
-                arr = np.zeros((256, 256, 3), dtype=np.uint8)
+                h, w = target_hw or (256, 256)
+                arr = np.zeros((h, w, 3), dtype=np.uint8)
+            elif target_hw is not None and (arr.shape[0], arr.shape[1]) != target_hw:
+                from PIL import Image
+
+                arr = np.asarray(
+                    Image.fromarray(np.asarray(arr, dtype=np.uint8)).resize(
+                        (target_hw[1], target_hw[0]), Image.Resampling.BILINEAR
+                    ),
+                    dtype=np.uint8,
+                )
             rgb = np.asarray(arr, dtype=np.float32) / 255.0
             chw = np.transpose(rgb, (2, 0, 1))[None, ...]  # (1, C, H, W)
+            if normalize_imagenet:
+                chw = (chw - _IMAGENET_MEAN) / _IMAGENET_STD
             if torch is not None:
                 return torch.from_numpy(chw).to(self.device)
             return chw
@@ -236,7 +319,11 @@ class LeRobotPolicyAdapter(BasePolicy):
         for idx, pol_key in enumerate(self._image_keys):
             if pol_key in assigned_policy_keys:
                 continue
-            # Match by suffix name if present in obs.images (e.g. observation.images.cam_high)
+            # Preserve explicit empty_camera slots as zeros (required by XVLA / Pi0.5 / SmolVLA+)
+            if "empty_camera" in pol_key:
+                batch[pol_key] = _img_to_tensor(None, normalize_imagenet=self._is_xvla_ee6d)
+                continue
+            # Match by suffix name if present in obs.images (e.g. observation.images.top)
             suffix = pol_key.split(".")[-1]
             if suffix in available_images:
                 frame = available_images[suffix]
@@ -246,10 +333,27 @@ class LeRobotPolicyAdapter(BasePolicy):
                 frame = ordered_obs_frames[0]
             else:
                 frame = None
-            batch[pol_key] = _img_to_tensor(frame)
+            if self._is_xvla_ee6d and frame is not None and pol_key.endswith("image2"):
+                # XVLA LiberoProcessorStep flips only overview (image), leaving wrist unflipped;
+                # LiberoSandboxEnv pre-flips both cameras 180 deg, so unflip image2 for XVLA.
+                frame = np.asarray(frame)[::-1, ::-1].copy()
+            batch[pol_key] = _img_to_tensor(frame, normalize_imagenet=self._is_xvla_ee6d)
 
-        # 3. Map proprioception state (prefer metadata["state"], then qpos, then EE fallback)
-        raw_state = obs.metadata.get("state")
+        # 3. Map proprioception state (XVLA ee6d 20D, metadata["state"], qpos, or EE fallback)
+        if self._is_xvla_ee6d:
+            raw_mat = obs.metadata.get("ee_ori_mat")
+            if raw_mat is not None:
+                rot_mat = np.asarray(raw_mat, dtype=np.float64).reshape(3, 3)
+            else:
+                ori = np.asarray(obs.ee_ori or (0.0, 0.0, 0.0), dtype=np.float64)
+                rot_mat = _axis_angle_to_rotmat(ori)
+            rot6d = np.concatenate([rot_mat[:, 0], rot_mat[:, 1]], axis=0)
+            proprio10 = np.concatenate(
+                [np.asarray(obs.ee_pos, dtype=np.float64), rot6d, np.array([0.0])], axis=0
+            )
+            raw_state = np.concatenate([proprio10, np.zeros(10, dtype=np.float64)], axis=0).tolist()
+        else:
+            raw_state = obs.metadata.get("state")
         if raw_state is None and obs.qpos is not None:
             raw_state = obs.qpos
         if raw_state is None:
@@ -312,7 +416,23 @@ class LeRobotPolicyAdapter(BasePolicy):
             )
             if action_np.ndim > 1:
                 action_np = action_np[0]
-            actions.append(action_np.astype(float).tolist())
+            if self._is_xvla_ee6d and action_np.size >= 10:
+                target_xyz = action_np[:3].astype(np.float64)
+                target_aa = _rot6d_to_axis_angle(action_np[3:9])
+                grip = 1.0 if float(action_np[9]) > 0.5 else -1.0
+                actions.append(
+                    [
+                        float(target_xyz[0]),
+                        float(target_xyz[1]),
+                        float(target_xyz[2]),
+                        float(target_aa[0]),
+                        float(target_aa[1]),
+                        float(target_aa[2]),
+                        grip,
+                    ]
+                )
+            else:
+                actions.append(action_np.astype(float).tolist())
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         return ActionChunk(

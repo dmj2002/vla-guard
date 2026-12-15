@@ -73,6 +73,7 @@ def _build_libero_env(**kwargs: Any) -> BaseSandboxEnv:
         max_steps=int(kwargs.get("max_steps", 300)),
         rotate_180=bool(kwargs.get("rotate_180", True)),
         settle_steps=int(kwargs.get("settle_steps", 10)),
+        control_mode=kwargs.get("control_mode", ControlMode.DELTA_EEF_OSC),
         env_factory=kwargs.get("env_factory"),
     )
 

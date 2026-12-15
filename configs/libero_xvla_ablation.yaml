@@ -1,0 +1,110 @@
+experiment_name: libero_xvla_cross_model_ablation
+seed: 42
+backend: libero
+suite: libero_spatial
+camera_resolution: 224
+max_steps: 300
+control_mode: abs_eef_pose
+policy: xvla
+model_id: lerobot/xvla-libero
+device: cuda
+dtype: float16
+policy_kwargs:
+  chunk_return_steps: 10
+output_dir: outputs/libero_xvla_ablation
+guard_config: configs/recovery_fsm.yaml
+
+# Same-Environment Cross-Model + Cross-Control-Mode Benchmark on LIBERO-Spatial (10/10 tasks):
+#   - Policy #1 (previous): SmolVLA (SmolVLM2, DELTA_EEF_OSC, 925 MiB)
+#   - Policy #2 (this run): X-VLA   (Florence-2, ABS_EEF_POSE + 6D rotation, 4949 MiB)
+#   - Slow-Path VLM:        Live qwen3.8-omni-flash (identical VLA-Guard recovery pipeline)
+
+tasks: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+watchdog:
+  control_hz: 20.0
+  window_size: 16
+  stagnation_min_displacement: 0.010
+  cooldown_steps: 32
+  max_step_timeout_ratio: 0.45
+  enable_action_mismatch: false
+  enable_confinement_check: true
+  confinement_window: 52
+  confinement_max_bbox_diag: 0.055
+  enable_efficiency_check: true
+  confinement_min_path_length: 0.10
+  confinement_max_efficiency: 0.16
+  efficiency_max_bbox_diag: 0.10
+  enable_visual_stagnation: true
+  visual_stagnation_window: 48
+  visual_stagnation_max_diff: 3.0
+  visual_stagnation_max_ee_disp: 0.085
+
+conditions:
+  - name: clean_baseline
+    guard_mode: disabled
+    perturbation:
+      enabled: false
+
+  - name: ood_no_guard
+    guard_mode: disabled
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.12
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+
+  - name: naive_retry
+    guard_mode: naive_retry
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.12
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
+
+  - name: full_vla_guard
+    guard_mode: full_vla_guard
+    perturbation:
+      enabled: true
+      visual:
+        enabled: true
+        brightness_delta: -0.90
+        gaussian_noise_std: 30.0
+        occlusion_prob: 0.90
+        occlusion_patch_ratio: 0.75
+        active_until_step: 55
+      control:
+        enabled: true
+        action_delay_steps: 3
+        action_noise_std: 0.12
+        frame_drop_prob: 0.40
+        active_until_step: 55
+      prompt:
+        enabled: true
+        paraphrase_style: distractor_clauses
