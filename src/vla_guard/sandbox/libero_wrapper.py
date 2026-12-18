@@ -128,6 +128,9 @@ class LiberoSandboxEnv(BaseSandboxEnv):
         self._task_language: str = ""
         self._step: int = 0
         self._slip_override_steps: int = 0
+        self._table_z_est: float | None = None
+        self._cached_cam_intrinsics: dict[str, float] | None = None
+        self._cached_cam_extrinsics: dict[str, Any] | None = None
         self._last_raw_obs: dict[str, Any] = {}
 
     def _build_real_libero_env(self, task_selector: str, seed: int) -> tuple[Any, str]:
@@ -210,6 +213,9 @@ class LiberoSandboxEnv(BaseSandboxEnv):
 
         self._step = 0
         self._slip_override_steps = 0
+        self._table_z_est = None
+        self._cached_cam_intrinsics = None
+        self._cached_cam_extrinsics = None
         self._last_raw_obs = raw_obs
         return self._to_observation(raw_obs)
 
@@ -327,6 +333,10 @@ class LiberoSandboxEnv(BaseSandboxEnv):
         else:
             ee_ori_vec = axis_angle
 
+        if self._table_z_est is None:
+            self._table_z_est = float(ee_pos_arr[2]) - 0.26
+        cam_intr, cam_extr = self._get_overview_camera_calibration()
+
         return Observation(
             step=self._step,
             instruction=self._task_language,
@@ -335,6 +345,8 @@ class LiberoSandboxEnv(BaseSandboxEnv):
             gripper_width=gripper_width,
             rgb_overview=overview,
             rgb_wrist=wrist,
+            camera_intrinsics=cam_intr,
+            camera_extrinsics=cam_extr,
             images=images,
             metadata={
                 "state": state_8d,
@@ -343,3 +355,38 @@ class LiberoSandboxEnv(BaseSandboxEnv):
                 "grasped": 0.12 <= gripper_width <= 0.82,
             },
         )
+
+    def _get_overview_camera_calibration(
+        self,
+    ) -> tuple[dict[str, float] | None, dict[str, Any] | None]:
+        """Return static pinhole intrinsics & extrinsics of the fixed agentview camera."""
+        if self._cached_cam_intrinsics is not None and self._cached_cam_extrinsics is not None:
+            return self._cached_cam_intrinsics, self._cached_cam_extrinsics
+        sim = getattr(self._env, "sim", None)
+        if sim is None:
+            return None, None
+        try:
+            cid = sim.model.camera_name2id("agentview")
+            cam_pos = np.asarray(sim.data.cam_xpos[cid], dtype=np.float64)
+            cam_mat = np.asarray(sim.data.cam_xmat[cid], dtype=np.float64).reshape(3, 3)
+            fovy = float(sim.model.cam_fovy[cid])
+        except Exception:
+            return None, None
+
+        res = float(self.camera_resolution)
+        f = 0.5 * res / max(math.tan(math.radians(fovy) * 0.5), 1e-6)
+        intr = {"fx": f, "fy": f, "cx": 0.5 * res, "cy": 0.5 * res, "width": res, "height": res}
+        # MuJoCo cam_xmat cols = [right, up, back] in OpenGL bottom-up convention.
+        # rotate_180 (arr[::-1, ::-1]) maps pixel +u -> -right, +v -> -up, forward -> -back.
+        if self.rotate_180:
+            r_world_cam = -cam_mat
+        else:
+            r_world_cam = np.column_stack([cam_mat[:, 0], cam_mat[:, 1], -cam_mat[:, 2]])
+        extr: dict[str, Any] = {
+            "R_world_cam": r_world_cam.tolist(),
+            "t_world_cam": cam_pos.tolist(),
+            "table_z": float(self._table_z_est) if self._table_z_est is not None else 0.90,
+        }
+        self._cached_cam_intrinsics = intr
+        self._cached_cam_extrinsics = extr
+        return intr, extr

@@ -1,0 +1,191 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 440" width="1120" height="440" role="img" aria-label="VLA-Guard Real 3D OOD Recovery and Cross-Model Generalization Benchmarks">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="emeraldGradV" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="blueGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="blueGradV" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <style>
+      .font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="1" y="1" width="1118" height="438" rx="16" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Top Header -->
+  <text x="28" y="34" class="font" font-size="18" font-weight="700" fill="#f8fafc">VLA-Guard · Real 3D Closed-Loop Recovery Benchmarks</text>
+  <text x="28" y="54" class="font" font-size="12" fill="#94a3b8">Zero-retraining fast-slow recovery verified across 3 policy architectures, 3 control spaces, and 2 MuJoCo / dm_control simulators</text>
+
+  <!-- Header Badges -->
+  <rect x="814" y="18" width="132" height="26" rx="13" fill="#0f293a" stroke="#1e4a63" stroke-width="1"/>
+  <text x="880" y="35" class="font" font-size="11" font-weight="600" fill="#38bdf8" text-anchor="middle">320+ 3D Episodes</text>
+
+  <rect x="956" y="18" width="140" height="26" rx="13" fill="#0d2b26" stroke="#165749" stroke-width="1"/>
+  <text x="1026" y="35" class="font" font-size="11" font-weight="600" fill="#34d399" text-anchor="middle">v2.3.1 · 75.0% SR</text>
+
+  <!-- ==================== LEFT PANEL: Full 40-Task LIBERO ==================== -->
+  <rect x="24" y="72" width="528" height="346" rx="12" fill="#111c33" stroke="#1e293b" stroke-width="1"/>
+  <text x="42" y="99" class="font" font-size="14" font-weight="700" fill="#f1f5f9">Full 40-Task LIBERO Recovery Ablation (All 4 Suites)</text>
+  <text x="42" y="116" class="font" font-size="11" fill="#94a3b8">SmolVLA (925 MiB) · Early blackout + control burst (steps 0–55) + distractor prompt</text>
+
+  <!-- Vertical Gridlines (0%=170, 25%=240, 50%=310, 75%=380, 100%=450) -->
+  <g stroke="#1e293b" stroke-width="1">
+    <line x1="170" y1="132" x2="170" y2="344"/>
+    <line x1="240" y1="132" x2="240" y2="344" stroke-dasharray="3 3"/>
+    <line x1="310" y1="132" x2="310" y2="344" stroke-dasharray="3 3"/>
+    <line x1="380" y1="132" x2="380" y2="344" stroke-dasharray="3 3"/>
+    <line x1="450" y1="132" x2="450" y2="344" stroke-dasharray="3 3"/>
+  </g>
+
+  <!-- Clean Ceiling Reference Line (77.5% -> x = 170 + 217 = 387) -->
+  <line x1="387" y1="132" x2="387" y2="344" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.55"/>
+
+  <!-- Row 1: clean_baseline (77.5%) -->
+  <text x="160" y="156" class="mono" font-size="11.5" fill="#cbd5e1" text-anchor="end">clean_baseline</text>
+  <rect x="170" y="142" width="217" height="20" rx="5" fill="url(#blueGrad)"/>
+  <text x="395" y="156" class="font" font-size="11.5" font-weight="700" fill="#38bdf8">77.5% (31/40)</text>
+
+  <!-- Row 2: ood_no_guard (0.0%) -->
+  <text x="160" y="191" class="mono" font-size="11.5" fill="#cbd5e1" text-anchor="end">ood_no_guard</text>
+  <rect x="170" y="177" width="4" height="20" rx="2" fill="#f87171"/>
+  <text x="182" y="191" class="font" font-size="11.5" font-weight="700" fill="#f87171">0.0% (0/40)</text>
+
+  <!-- Row 3: naive_retry (2.5%) -->
+  <text x="160" y="226" class="mono" font-size="11.5" fill="#cbd5e1" text-anchor="end">naive_retry</text>
+  <rect x="170" y="212" width="7" height="20" rx="3" fill="#fbbf24"/>
+  <text x="185" y="226" class="font" font-size="11.5" font-weight="600" fill="#fbbf24">2.5% (1/40)</text>
+
+  <!-- Row 4: VLA-Guard v1 (20.0%) -->
+  <text x="160" y="261" class="font" font-size="11.5" fill="#cbd5e1" text-anchor="end">VLA-Guard v1</text>
+  <rect x="170" y="247" width="56" height="20" rx="5" fill="#818cf8"/>
+  <text x="234" y="261" class="font" font-size="11.5" font-weight="600" fill="#a5b4fc">20.0% (8/40)</text>
+
+  <!-- Row 5: VLA-Guard v2.2 (72.5%) -->
+  <text x="160" y="296" class="font" font-size="11.5" fill="#cbd5e1" text-anchor="end">VLA-Guard v2.2</text>
+  <rect x="170" y="282" width="203" height="20" rx="5" fill="#2dd4bf"/>
+  <text x="381" y="296" class="font" font-size="11.5" font-weight="600" fill="#5eead4">72.5% (29/40)</text>
+
+  <!-- Row 6: VLA-Guard v2.3.1 (75.0%) -->
+  <text x="160" y="331" class="font" font-size="12" font-weight="700" fill="#34d399" text-anchor="end">VLA-Guard v2.3.1</text>
+  <rect x="170" y="317" width="210" height="21" rx="5" fill="url(#emeraldGrad)"/>
+  <text x="388" y="332" class="font" font-size="12" font-weight="700" fill="#34d399">75.0% (30/40)</text>
+
+  <!-- X-axis Labels -->
+  <g class="mono" font-size="10" fill="#64748b" text-anchor="middle">
+    <text x="170" y="360">0%</text>
+    <text x="240" y="360">25%</text>
+    <text x="310" y="360">50%</text>
+    <text x="380" y="360">75%</text>
+    <text x="450" y="360">100%</text>
+  </g>
+
+  <!-- Left Footer Callout -->
+  <rect x="42" y="376" width="492" height="28" rx="7" fill="#0b1528" stroke="#1e3a5f" stroke-width="1"/>
+  <text x="288" y="394" class="font" font-size="11" font-weight="600" fill="#34d399" text-anchor="middle">96.8% Clean Ceiling Retained · Mid-Ep RSR 50.0% · 0% Abort · McNemar p = 1.86×10<tspan dy="-4" font-size="8">-9</tspan><tspan dy="4"></tspan></text>
+
+  <!-- ==================== RIGHT PANEL: Cross-Model / Cross-Env ==================== -->
+  <rect x="568" y="72" width="528" height="346" rx="12" fill="#111c33" stroke="#1e293b" stroke-width="1"/>
+  <text x="586" y="99" class="font" font-size="14" font-weight="700" fill="#f1f5f9">Cross-Model, Cross-Control &amp; Cross-Env Transfer</text>
+
+  <!-- Legend -->
+  <g class="font" font-size="11" fill="#cbd5e1">
+    <rect x="586" y="110" width="10" height="10" rx="2.5" fill="#38bdf8"/>
+    <text x="601" y="119">Clean</text>
+    <rect x="652" y="110" width="10" height="10" rx="2.5" fill="#f87171"/>
+    <text x="667" y="119">OOD No-Guard</text>
+    <rect x="768" y="110" width="10" height="10" rx="2.5" fill="#fbbf24"/>
+    <text x="783" y="119">Naive Retry</text>
+    <rect x="866" y="110" width="10" height="10" rx="2.5" fill="#34d399"/>
+    <text x="881" y="119" font-weight="600" fill="#34d399">VLA-Guard</text>
+  </g>
+
+  <!-- Horizontal Gridlines (0%=322, 25%=280, 50%=238, 75%=196, 100%=154; scale = 1.68 px/%) -->
+  <g stroke="#1e293b" stroke-width="1">
+    <line x1="614" y1="322" x2="1076" y2="322"/>
+    <line x1="614" y1="280" x2="1076" y2="280" stroke-dasharray="3 3"/>
+    <line x1="614" y1="238" x2="1076" y2="238" stroke-dasharray="3 3"/>
+    <line x1="614" y1="196" x2="1076" y2="196" stroke-dasharray="3 3"/>
+    <line x1="614" y1="154" x2="1076" y2="154" stroke-dasharray="3 3"/>
+  </g>
+  <g class="mono" font-size="10" fill="#64748b" text-anchor="end">
+    <text x="606" y="325">0%</text>
+    <text x="606" y="283">25%</text>
+    <text x="606" y="241">50%</text>
+    <text x="606" y="199">75%</text>
+    <text x="606" y="157">100%</text>
+  </g>
+
+  <!-- Group 1: LIBERO Full-40 · SmolVLA (cx=692) -->
+  <!-- bars at x: 639, 667, 695, 723 (w=22) -->
+  <rect x="639" y="191.8" width="22" height="130.2" rx="4" fill="url(#blueGradV)"/>
+  <text x="650" y="186" class="font" font-size="9.5" font-weight="600" fill="#38bdf8" text-anchor="middle">77.5</text>
+
+  <rect x="667" y="319" width="22" height="3" rx="1.5" fill="#f87171"/>
+  <text x="678" y="314" class="font" font-size="9.5" fill="#f87171" text-anchor="middle">0</text>
+
+  <rect x="695" y="317.8" width="22" height="4.2" rx="2" fill="#fbbf24"/>
+  <text x="706" y="313" class="font" font-size="9.5" fill="#fbbf24" text-anchor="middle">2.5</text>
+
+  <rect x="723" y="196.0" width="22" height="126.0" rx="4" fill="url(#emeraldGradV)"/>
+  <text x="734" y="190" class="font" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">75.0</text>
+
+  <text x="692" y="342" class="font" font-size="11.5" font-weight="700" fill="#e2e8f0" text-anchor="middle">LIBERO-40 · SmolVLA</text>
+  <text x="692" y="357" class="mono" font-size="9.5" fill="#94a3b8" text-anchor="middle">DELTA_EEF_OSC · 20Hz</text>
+  <rect x="654" y="376" width="76" height="24" rx="12" fill="#0d2b26" stroke="#165749" stroke-width="1"/>
+  <text x="692" y="392" class="font" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle">+75.0 pp</text>
+
+  <!-- Group 2: LIBERO-Spatial · X-VLA (cx=847) -->
+  <!-- bars at x: 794, 822, 850, 878 (w=22) -->
+  <rect x="794" y="170.8" width="22" height="151.2" rx="4" fill="url(#blueGradV)"/>
+  <text x="805" y="165" class="font" font-size="9.5" font-weight="600" fill="#38bdf8" text-anchor="middle">90.0</text>
+
+  <rect x="822" y="319" width="22" height="3" rx="1.5" fill="#f87171"/>
+  <text x="833" y="314" class="font" font-size="9.5" fill="#f87171" text-anchor="middle">0</text>
+
+  <rect x="850" y="319" width="22" height="3" rx="1.5" fill="#fbbf24"/>
+  <text x="861" y="314" class="font" font-size="9.5" fill="#fbbf24" text-anchor="middle">0</text>
+
+  <rect x="878" y="187.6" width="22" height="134.4" rx="4" fill="url(#emeraldGradV)"/>
+  <text x="889" y="182" class="font" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">80.0</text>
+
+  <text x="847" y="342" class="font" font-size="11.5" font-weight="700" fill="#e2e8f0" text-anchor="middle">LIBERO-Sp · X-VLA</text>
+  <text x="847" y="357" class="mono" font-size="9.5" fill="#94a3b8" text-anchor="middle">ABS_EEF_POSE · 20Hz</text>
+  <rect x="809" y="376" width="76" height="24" rx="12" fill="#0d2b26" stroke="#165749" stroke-width="1"/>
+  <text x="847" y="392" class="font" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle">+80.0 pp</text>
+
+  <!-- Group 3: ALOHA 14-DoF · ACT (cx=1002) -->
+  <!-- bars at x: 949, 977, 1005, 1033 (w=22) -->
+  <rect x="949" y="154" width="22" height="168" rx="4" fill="url(#blueGradV)"/>
+  <text x="960" y="148" class="font" font-size="9.5" font-weight="600" fill="#38bdf8" text-anchor="middle">100</text>
+
+  <rect x="977" y="288.4" width="22" height="33.6" rx="4" fill="#f87171"/>
+  <text x="988" y="283" class="font" font-size="9.5" fill="#f87171" text-anchor="middle">20.0</text>
+
+  <rect x="1005" y="319" width="22" height="3" rx="1.5" fill="#fbbf24"/>
+  <text x="1016" y="314" class="font" font-size="9.5" fill="#fbbf24" text-anchor="middle">0</text>
+
+  <rect x="1033" y="204.4" width="22" height="117.6" rx="4" fill="url(#emeraldGradV)"/>
+  <text x="1044" y="198" class="font" font-size="10" font-weight="700" fill="#34d399" text-anchor="middle">70.0</text>
+
+  <text x="1002" y="342" class="font" font-size="11.5" font-weight="700" fill="#e2e8f0" text-anchor="middle">ALOHA 14-DoF · ACT</text>
+  <text x="1002" y="357" class="mono" font-size="9.5" fill="#94a3b8" text-anchor="middle">JOINT_POS · 50Hz</text>
+  <rect x="964" y="376" width="76" height="24" rx="12" fill="#0d2b26" stroke="#165749" stroke-width="1"/>
+  <text x="1002" y="392" class="font" font-size="11" font-weight="700" fill="#34d399" text-anchor="middle">+50.0 pp</text>
+</svg>

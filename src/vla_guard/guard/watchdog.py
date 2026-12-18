@@ -34,6 +34,11 @@ class WatchdogConfig(BaseModel):
     confinement_window: int = Field(default=52, ge=16)
     confinement_seconds: float | None = Field(default=None, gt=0.0)
     confinement_max_bbox_diag: float = Field(default=0.055, gt=0.0)
+    enable_closed_empty_stall: bool = True
+    closed_empty_window: int = Field(default=26, ge=8)
+    closed_empty_max_gripper: float = Field(default=0.08, gt=0.0, le=0.25)
+    closed_empty_max_ee_disp: float = Field(default=0.055, gt=0.0)
+    closed_empty_max_bbox_diag: float = Field(default=0.075, gt=0.0)
     enable_efficiency_check: bool = True
     confinement_min_path_length: float = Field(default=0.10, gt=0.0)
     confinement_max_efficiency: float = Field(default=0.16, gt=0.0, lt=1.0)
@@ -290,6 +295,40 @@ class KinematicWatchdog:
                     f"< threshold {self.config.stagnation_min_displacement:.4f}m."
                 ),
             )
+
+        # 3a. Closed-empty gripper stall check (catches missed grasps ~60-80 steps before timeout)
+        if (
+            self.config.enable_closed_empty_stall
+            and len(self._long_gripper_history) >= self.config.closed_empty_window
+            and len(self._long_ee_history) >= self.config.closed_empty_window
+        ):
+            ce_w = self.config.closed_empty_window
+            ce_g = list(self._long_gripper_history)[-ce_w:]
+            if max(ce_g) <= self.config.closed_empty_max_gripper:
+                ce_pts = np.stack(list(self._long_ee_history)[-ce_w:], axis=0)
+                ce_net = float(np.linalg.norm(ce_pts[-1] - ce_pts[0]))
+                ce_bbox = float(np.linalg.norm(np.max(ce_pts, axis=0) - np.min(ce_pts, axis=0)))
+                ce_joints_moving = False
+                if len(self._long_qpos_history) >= ce_w:
+                    ce_q = np.stack(list(self._long_qpos_history)[-ce_w:], axis=0)
+                    q_diag = float(np.linalg.norm(np.max(ce_q, axis=0) - np.min(ce_q, axis=0)))
+                    ce_joints_moving = q_diag >= self.config.joint_stagnation_min_norm * 2.0
+                if (
+                    not ce_joints_moving
+                    and ce_net <= self.config.closed_empty_max_ee_disp
+                    and ce_bbox <= self.config.closed_empty_max_bbox_diag
+                ):
+                    return self._emit(
+                        step=obs.step,
+                        trigger=WatchdogTrigger.STAGNATION,
+                        score=ce_bbox,
+                        details=(
+                            f"Closed-empty gripper stall over {ce_w} steps: "
+                            f"max gripper={max(ce_g):.2f} <= "
+                            f"{self.config.closed_empty_max_gripper:.2f}, "
+                            f"EE net={ce_net:.4f}m, bbox={ce_bbox:.4f}m (likely missed grasp)."
+                        ),
+                    )
 
         # 3b. Medium-horizon workspace confinement & low-efficiency wandering check
         if (

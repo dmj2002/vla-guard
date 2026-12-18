@@ -17,7 +17,7 @@ _LEADING_FILLERS: tuple[re.Pattern[str], ...] = (
         r"could\s+you(?:\s+please)?\s+|quickly\s+try\s+to\s+|try\s+to\s+|"
         r"carefully\s+|slowly\s+|immediately\s+|right\s+now[,:\s]*|"
         r"assistant\s+request\s*:\s*|first\s+inspect\s+[^,]+,\s*then\s+|"
-        r"ignoring\s+any\s+[^,]+,\s*|without\s+touching\s+[^,]+,\s*)+",
+        r"ignoring\s+[^,]+,\s*|without\s+touching\s+[^,]+,\s*)+",
         flags=re.IGNORECASE,
     ),
 )
@@ -66,20 +66,9 @@ _FUNCTION_WORDS: frozenset[str] = frozenset(
         "then",
         "it",
         "them",
-        "both",
         "up",
         "down",
         "out",
-        "inside",
-        "top",
-        "next",
-        "between",
-        "near",
-        "left",
-        "right",
-        "front",
-        "back",
-        "middle",
     }
 )
 
@@ -179,10 +168,15 @@ def sanitize_noisy_instruction(instruction: str) -> tuple[str, bool]:
     return (work.lower() if changed else original_norm), changed
 
 
+_DANGLING_SUBGOAL_ENDINGS = frozenset(
+    {"at", "in", "on", "to", "of", "the", "a", "an", "and", "with", "into", "onto", "from", "for"}
+)
+
+
 def _ensure_subgoal_verb(text: str, sanitized_orig: str) -> str | None:
     """Ensure a sub-goal prompt starts with a valid manipulation verb (repairing fragments)."""
     tokens = _tokenize(text)
-    if len(tokens) < 3:
+    if len(tokens) < 3 or tokens[-1] in _DANGLING_SUBGOAL_ENDINGS:
         return None
     if tokens[0] in _MANIPULATION_VERBS:
         return text
@@ -191,7 +185,10 @@ def _ensure_subgoal_verb(text: str, sanitized_orig: str) -> str | None:
         cleaned_body = re.sub(r"^(?:up|down|out)\s+", "", text).strip()
         cleaned_body = re.sub(r"\band\s+it\s+", "", cleaned_body).strip()
         repaired = f"{orig_tokens[0]} {cleaned_body}".strip()
-        return repaired if len(_tokenize(repaired)) >= 3 else None
+        rep_tokens = _tokenize(repaired)
+        if len(rep_tokens) >= 3 and rep_tokens[-1] not in _DANGLING_SUBGOAL_ENDINGS:
+            return repaired
+        return None
     return None
 
 
@@ -230,11 +227,16 @@ def verify_and_project_refined_prompt(
     if not hallucinated:
         if allow_subgoal_subset:
             return _ensure_subgoal_verb(cand, sanitized_orig)
-        if not was_noisy:
-            orig_content = {t for t in orig_tokens if t not in _FUNCTION_WORDS}
-            cand_content = {t for t in cand_tokens if t not in _FUNCTION_WORDS}
-            if len(cand_content) < max(2, int(0.75 * len(orig_content))):
-                return sanitized_orig
+        sanitized_content = {t for t in _tokenize(sanitized_orig) if t not in _FUNCTION_WORDS}
+        cand_content = {t for t in cand_tokens if t not in _FUNCTION_WORDS}
+        # Strict 100% content-word preservation: never let a VLM drop a stage verb or object
+        # (e.g. rewriting "turn on the stove and put the moka pot on it" -> "put the moka pot...")
+        if not sanitized_content.issubset(cand_content):
+            return sanitized_orig
+        # If the instruction is already clean and canonical, preserve exact wording verbatim
+        # (including quantifiers like "both") so fine-tuned VLAs never drift out-of-distribution.
+        if not was_noisy and set(_tokenize(sanitized_orig)) != set(cand_tokens):
+            return sanitized_orig
         return cand
 
     # Candidate introduced hallucinated words not in original instruction!

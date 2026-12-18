@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vla-guard"
-version = "2.3.0"
+version = "2.3.1"
 description = "OOD stress-testing sandbox and hierarchical VLM closed-loop failure recovery framework for Vision-Language-Action (VLA) robot policies."
 readme = "README.md"
 license = { text = "MIT" }

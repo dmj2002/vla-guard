@@ -13,7 +13,7 @@ _MODE_LABELS = {
     "ood_no_guard": "Exp 2 · OOD No-Guard",
     "naive_retry": "Exp 3 · Naive Watchdog Retry",
     "vla_guard_v1": "Exp 4a · VLA-Guard v1 (Reactive Only)",
-    "full_vla_guard": "Exp 4b · VLA-Guard v2.2 (Enhanced Fast-Slow)",
+    "full_vla_guard": "Exp 4d · VLA-Guard v2.3.1 (Calibrated Fast-Slow)",
     "clean": "Clean Baseline (No Perturbation)",
     "ood_visual": "OOD · Visual Shift (Dark / Blur / Occlusion)",
     "ood_control": "OOD · Control Latency & Action Noise",
@@ -412,7 +412,7 @@ def render_portfolio_html(
             per_suite_table_html = f"""
             <div style="margin-top:20px;">
               <div class="kpi-label" style="margin-bottom:8px;">
-                Per-Suite Full 40-Task Breakdown (VLA-Guard v1 vs v2.2 Fast-Slow)
+                Per-Suite Full 40-Task Breakdown (VLA-Guard v1 vs v2.3.1 Fast-Slow)
               </div>
               <div style="overflow-x:auto;">
                 <table>
@@ -422,7 +422,7 @@ def render_portfolio_html(
                       <th>Clean Baseline</th>
                       <th>OOD No-Guard</th>
                       <th>VLA-Guard v1</th>
-                      <th>VLA-Guard v2.2</th>
+                      <th>VLA-Guard v2.3.1</th>
                       <th>Gain vs v1</th>
                       <th>VLM Calls/Ep</th>
                     </tr>
@@ -992,8 +992,8 @@ uv run vla-guard list-plugins
 # 2. Launch 5-tab interactive Streamlit dashboard (with Multi-Model / Multi-Env Compare)
 uv run vla-guard dashboard
 
-# 3. Reproduce full 40-task real 3D LIBERO v2.2 ablation on Linux / WSL2 GPU
-VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v22.yaml \
+# 3. Reproduce full 40-task real 3D LIBERO v2.3.1 ablation on Linux / WSL2 GPU
+VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v231.yaml \
   bash scripts/run_full40_ablation_libero.sh</pre>
     </section>
 

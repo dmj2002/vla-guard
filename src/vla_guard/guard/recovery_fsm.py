@@ -77,8 +77,12 @@ class RecoveryConfig(BaseModel):
     enable_multi_anchor_escalation: bool = True
     guard_premature_abort: bool = True
     guard_first_attempt_release: bool = True
+    guard_first_attempt_drop: bool = True
+    enable_subgoal_prompt_override: bool = True
     enable_anti_repeat_escalation: bool = True
     repeat_site_radius: float = Field(default=0.065, gt=0.0)
+    repeat_site_xy_radius: float = Field(default=0.11, gt=0.0)
+    repeat_site_z_tolerance: float = Field(default=0.14, gt=0.0)
     pregrasp_hover_clearance: float = Field(default=0.09, gt=0.0)
     bbox_workspace_span_xy: tuple[float, float] = (0.28, 0.28)
 
@@ -252,6 +256,51 @@ class RecoveryFSM:
                         # Overview camera convention: +u -> -Y lateral, +v -> -X toward base
                         return self._clamp_offset((-cam_dy, -cam_dx, 0.02))
 
+        # Calibrated RGB-only pinhole ray-plane intersection (zero depth sensor required)
+        if (
+            obs is not None
+            and isinstance(obs.camera_intrinsics, dict)
+            and isinstance(obs.camera_extrinsics, dict)
+        ):
+            fx = float(obs.camera_intrinsics.get("fx", 0.0))
+            fy = float(obs.camera_intrinsics.get("fy", 0.0))
+            if fx > 1e-3 and fy > 1e-3:
+                w_img = int(
+                    obs.camera_intrinsics.get("width")
+                    or (obs.rgb_overview.shape[1] if obs.rgb_overview is not None else 256)
+                )
+                h_img = int(
+                    obs.camera_intrinsics.get("height")
+                    or (obs.rgb_overview.shape[0] if obs.rgb_overview is not None else 256)
+                )
+                px_cx = float(obs.camera_intrinsics.get("cx", w_img * 0.5))
+                px_cy = float(obs.camera_intrinsics.get("cy", h_img * 0.5))
+                d_cam = np.array(
+                    [(cx * w_img - px_cx) / fx, (cy * h_img - px_cy) / fy, 1.0],
+                    dtype=np.float64,
+                )
+                rot_raw = obs.camera_extrinsics.get("R_world_cam")
+                trans_raw = obs.camera_extrinsics.get("t_world_cam")
+                if rot_raw is not None and trans_raw is not None:
+                    rot = np.asarray(rot_raw, dtype=np.float64)
+                    origin = np.asarray(trans_raw, dtype=np.float64).ravel()
+                    if rot.shape == (3, 3) and origin.size == 3:
+                        d_world = rot @ d_cam
+                        ref = (
+                            self.home_ee_pos
+                            if self.home_ee_pos is not None
+                            else np.asarray(obs.ee_pos, dtype=np.float64)
+                        )
+                        plane_z = float(obs.camera_extrinsics.get("table_z", float(ref[2]) - 0.25))
+                        if abs(float(d_world[2])) > 1e-5:
+                            s = (plane_z - float(origin[2])) / float(d_world[2])
+                            if math.isfinite(s) and 0.05 < s < 5.0:
+                                p_world = origin + s * d_world
+                                cal_lim = max(self.config.max_spatial_offset, 0.28)
+                                dx_c = float(np.clip(p_world[0] - ref[0], -cal_lim, cal_lim))
+                                dy_c = float(np.clip(p_world[1] - ref[1], -cal_lim, cal_lim))
+                                return np.array([dx_c, dy_c, 0.02], dtype=np.float64)
+
         span_x, span_y = self.config.bbox_workspace_span_xy
         # Overview camera: image +x maps to lateral Y, image +y maps toward robot base (-X)
         dx = (0.5 - cy) * span_x
@@ -387,10 +436,15 @@ class RecoveryFSM:
         holding_object = 0.08 < obs.gripper_width < 0.80
 
         # Anti-repeat escalation: break repeated same-site holding rim stalls and cabinet jams
+        # Use planar XY radius (matching plate/basket rim diameter) + bounded Z tolerance so an
+        # earlier vertical unstick lift never masks a repeat rim collision on the next attempt.
+        xy_rad = max(self.config.repeat_site_xy_radius, self.config.repeat_site_radius)
         same_site_holding_repeats = sum(
             1
             for pos, held, _ in self._failed_recovery_sites
-            if held and float(np.linalg.norm(curr - pos)) <= self.config.repeat_site_radius
+            if held
+            and float(np.linalg.norm(curr[:2] - pos[:2])) <= xy_rad
+            and abs(float(curr[2] - pos[2])) <= self.config.repeat_site_z_tolerance
         )
         same_site_empty_collision_repeats = sum(
             1
@@ -449,6 +503,22 @@ class RecoveryFSM:
                         "spatial_offset_xyz": diagnosis.spatial_offset_xyz or (0.0, 0.0, 0.08),
                     }
                 )
+        elif (
+            self.config.guard_first_attempt_drop
+            and diagnosis.recovery_primitive == RecoveryPrimitive.RETREAT_AND_RETRY
+            and diagnosis.failure_type == FailureType.COLLISION_STUCK
+            and 0.14 <= obs.gripper_width <= 0.75
+            and same_site_holding_repeats == 0
+        ):
+            # Hardware-grounded anti-drop guard: when gripper fingers physically hold an object
+            # on the first collision stall at a site, try grasp-preserving lift before dropping.
+            diagnosis = diagnosis.model_copy(
+                update={
+                    "recovery_primitive": RecoveryPrimitive.MICRO_OFFSET_RETRY,
+                    "preserve_grasp": True,
+                    "spatial_offset_xyz": diagnosis.spatial_offset_xyz or (0.0, 0.0, 0.08),
+                }
+            )
 
         self._failed_recovery_sites.append(
             (curr.copy(), holding_object, diagnosis.recovery_primitive)
@@ -474,7 +544,8 @@ class RecoveryFSM:
             or diagnosis.recovery_primitive == RecoveryPrimitive.PLACE_AND_RELEASE
         )
         valid_subgoal = (
-            has_subgoal_trigger
+            self.config.enable_subgoal_prompt_override
+            and has_subgoal_trigger
             and bool(diagnosis.sub_goal_prompt)
             and not any(
                 diagnosis.sub_goal_prompt.strip().lower().startswith(p)

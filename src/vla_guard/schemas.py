@@ -109,6 +109,7 @@ class Observation(BaseModel):
     images: dict[str, Any] = Field(default_factory=dict)
     depth_overview: Any = None
     camera_intrinsics: dict[str, float] | None = None
+    camera_extrinsics: dict[str, Any] | None = None
     ee_ori: tuple[float, float, float] | None = None
     qpos: list[float] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)

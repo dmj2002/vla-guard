@@ -522,6 +522,7 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
         self._is_omni = "omni" in self.model.lower()
+        self._is_realtime = "realtime" in self.model.lower()
         self.stream = self._is_omni if stream is None else stream
         self.prompt_context = prompt_context.strip()
         self.extra_body = dict(extra_body or {})
@@ -539,12 +540,149 @@ class OpenAICompatibleVLMReasoner(BaseVLMReasoner):
             return f"{SYSTEM_PROMPT}\n\nEnvironment Context:\n{self.prompt_context}"
         return SYSTEM_PROMPT
 
+    def _resolve_realtime_ws_url(self) -> str:
+        """Derive WebSocket Realtime endpoint from base_url or VLA_GUARD_VLM_REALTIME_URL."""
+        override = os.getenv("VLA_GUARD_VLM_REALTIME_URL", "").strip()
+        if override:
+            sep = "&" if "?" in override else "?"
+            return f"{override}{sep}model={self.model}" if "model=" not in override else override
+        ws_base = re.sub(r"^https://", "wss://", self.base_url)
+        ws_base = re.sub(r"^http://", "ws://", ws_base)
+        if "aliyuncs.com" in ws_base:
+            ws_base = re.sub(r"/compatible-mode/v1$", "/api-ws/v1/realtime", ws_base)
+            if not ws_base.endswith("/realtime"):
+                ws_base = ws_base.rstrip("/") + "/api-ws/v1/realtime"
+        elif not ws_base.endswith("/realtime"):
+            ws_base = ws_base.rstrip("/") + "/realtime"
+        return f"{ws_base}?model={self.model}"
+
+    def _call_realtime_ws(
+        self,
+        *,
+        system_prompt: str,
+        user_text: str,
+        image_b64: str | None,
+        temperature: float,
+        timeout: float,
+    ) -> str:
+        """Execute a single multimodal or text turn over the OpenAI/DashScope Realtime WebSocket."""
+        import asyncio
+
+        import websockets
+
+        ws_url = self._resolve_realtime_ws_url()
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+
+        async def _run() -> str:
+            async with websockets.connect(
+                ws_url,
+                additional_headers=headers,
+                open_timeout=min(timeout, 15.0),
+            ) as ws:
+                await asyncio.wait_for(ws.recv(), timeout=min(timeout, 10.0))
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "session.update",
+                            "session": {
+                                "modalities": ["text"],
+                                "instructions": system_prompt,
+                                "turn_detection": None,
+                                "temperature": float(temperature),
+                            },
+                        }
+                    )
+                )
+                if image_b64 is not None:
+                    # DashScope Realtime requires an audio buffer event before appending images
+                    silent_pcm = base64.b64encode(b"\x00\x00" * 1600).decode("ascii")
+                    await ws.send(
+                        json.dumps({"type": "input_audio_buffer.append", "audio": silent_pcm})
+                    )
+                    await ws.send(
+                        json.dumps({"type": "input_image_buffer.append", "image": image_b64})
+                    )
+
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "conversation.item.create",
+                            "item": {
+                                "type": "message",
+                                "role": "user",
+                                "content": [{"type": "input_text", "text": user_text}],
+                            },
+                        }
+                    )
+                )
+                await ws.send(
+                    json.dumps({"type": "response.create", "response": {"modalities": ["text"]}})
+                )
+
+                parts: list[str] = []
+                deadline = time.perf_counter() + timeout
+                while True:
+                    remaining = max(0.5, deadline - time.perf_counter())
+                    ev = json.loads(await asyncio.wait_for(ws.recv(), timeout=remaining))
+                    etype = str(ev.get("type", ""))
+                    if etype in ("response.text.delta", "response.audio_transcript.delta"):
+                        parts.append(str(ev.get("delta", "")))
+                    elif etype == "error":
+                        err_msg = (ev.get("error") or {}).get("message", str(ev))
+                        raise RuntimeError(f"Realtime WS error: {err_msg}")
+                    elif etype == "response.done":
+                        status = str((ev.get("response") or {}).get("status", "completed"))
+                        if status == "failed":
+                            raise RuntimeError(f"Realtime response failed: {ev}")
+                        break
+                return "".join(parts)
+
+        return asyncio.run(_run())
+
     def _call_chat_completion(
         self,
         payload: dict[str, object],
         timeout: float,
     ) -> str:
-        """Execute one chat completion request (streaming or JSON) via httpx."""
+        """Execute one chat completion request (HTTP streaming/JSON or Realtime WebSocket)."""
+        if self._is_realtime and self._http_client is None:
+            messages = payload.get("messages")
+            sys_prompt = ""
+            user_text = ""
+            image_b64: str | None = None
+            if isinstance(messages, list):
+                for msg in messages:
+                    if not isinstance(msg, dict):
+                        continue
+                    role = msg.get("role")
+                    content = msg.get("content")
+                    if role == "system" and isinstance(content, str):
+                        sys_prompt = content
+                    elif role == "user":
+                        if isinstance(content, str):
+                            user_text = content
+                        elif isinstance(content, list):
+                            for block in content:
+                                if not isinstance(block, dict):
+                                    continue
+                                if block.get("type") == "text":
+                                    user_text = str(block.get("text", ""))
+                                elif block.get("type") == "image_url":
+                                    img_obj = block.get("image_url")
+                                    url_val = (
+                                        img_obj.get("url", "") if isinstance(img_obj, dict) else ""
+                                    )
+                                    if isinstance(url_val, str) and "," in url_val:
+                                        image_b64 = url_val.split(",", 1)[1]
+            temp = float(payload.get("temperature", 0.1))  # type: ignore[arg-type]
+            return self._call_realtime_ws(
+                system_prompt=sys_prompt,
+                user_text=user_text,
+                image_b64=image_b64,
+                temperature=temp,
+                timeout=timeout,
+            )
+
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",

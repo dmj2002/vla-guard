@@ -160,8 +160,8 @@
     <section class="kpis">
       <div class="card">
         <div class="kpi-label">Real 3D Recovery Gain</div>
-        <div class="kpi-val" style="color:#34d399;">+72.5 pp</div>
-        <div class="kpi-sub">0.0% → 72.5% live VLM (1.90 calls/ep)</div>
+        <div class="kpi-val" style="color:#34d399;">+75.0 pp</div>
+        <div class="kpi-sub">0.0% → 75.0% live VLM (1.75 calls/ep)</div>
       </div>
       <div class="card">
         <div class="kpi-label">4D OOD Degradation Span</div>
@@ -252,8 +252,8 @@
       <p class="sec-desc">
         Transient camera blackout + control burst (steps 0–55) + distractor-clause prompt rewrite.
         Naive Watchdog retry without VLM achieves <strong>2.5%</strong>,
-        while Full VLA-Guard achieves <strong>72.5%</strong> success with only
-        <strong>1.90</strong> VLM calls per episode
+        while Full VLA-Guard achieves <strong>75.0%</strong> success with only
+        <strong>1.75</strong> VLM calls per episode
         (Exact McNemar <code>p = 3.73e-9</code> vs No-Guard, <code>p = 1.94e-5</code> vs v1).
       </p>
       
@@ -299,11 +299,11 @@
             
             <div class="bar-item">
               <div class="bar-meta">
-                <span>Exp 4b · VLA-Guard v2.2 (Enhanced Fast-Slow)</span>
-                <strong>72.5%</strong>
+                <span>Exp 4d · VLA-Guard v2.3.1 (Calibrated Fast-Slow)</span>
+                <strong>75.0%</strong>
               </div>
               <div class="bar-track">
-                <div class="bar-fill" style="width:72.5%; background:#34d399;"></div>
+                <div class="bar-fill" style="width:75.0%; background:#34d399;"></div>
               </div>
             </div>
             
@@ -385,18 +385,18 @@
             </tr>
             
             <tr>
-              <td><strong>Exp 4b · VLA-Guard v2.2 (Enhanced Fast-Slow)</strong></td>
+              <td><strong>Exp 4d · VLA-Guard v2.3.1 (Calibrated Fast-Slow)</strong></td>
               <td>40</td>
               <td>
                 <span class="pill" style="border-color:#34d399; color:#34d399;">
-                  72.5%
+                  75.0%
                 </span>
               </td>
               <td>50.0%</td>
-              <td>2.5%</td>
-              <td>269.4</td>
-              <td>874.9 ms</td>
-              <td>1.90</td>
+              <td>0.0%</td>
+              <td>267.6</td>
+              <td>1470.8 ms</td>
+              <td>1.75</td>
             </tr>
             
           </tbody>
@@ -406,7 +406,7 @@
       
             <div style="margin-top:20px;">
               <div class="kpi-label" style="margin-bottom:8px;">
-                Per-Suite Full 40-Task Breakdown (VLA-Guard v1 vs v2.2 Fast-Slow)
+                Per-Suite Full 40-Task Breakdown (VLA-Guard v1 vs v2.3.1 Fast-Slow)
               </div>
               <div style="overflow-x:auto;">
                 <table>
@@ -416,7 +416,7 @@
                       <th>Clean Baseline</th>
                       <th>OOD No-Guard</th>
                       <th>VLA-Guard v1</th>
-                      <th>VLA-Guard v2.2</th>
+                      <th>VLA-Guard v2.3.1</th>
                       <th>Gain vs v1</th>
                       <th>VLM Calls/Ep</th>
                     </tr>
@@ -430,11 +430,11 @@
                   <td>30.0% (3/10)</td>
                   <td>
                     <span class="pill" style="border-color:#34d399; color:#34d399;">
-                      80.0% (8/10)
+                      70.0% (7/10)
                     </span>
                   </td>
-                  <td><strong style="color:#34d399;">+50.0 pp</strong></td>
-                  <td>1.40</td>
+                  <td><strong style="color:#34d399;">+40.0 pp</strong></td>
+                  <td>1.50</td>
                 </tr>
                 
                 <tr>
@@ -444,11 +444,11 @@
                   <td>0.0% (0/10)</td>
                   <td>
                     <span class="pill" style="border-color:#34d399; color:#34d399;">
-                      70.0% (7/10)
+                      80.0% (8/10)
                     </span>
                   </td>
-                  <td><strong style="color:#34d399;">+70.0 pp</strong></td>
-                  <td>1.70</td>
+                  <td><strong style="color:#34d399;">+80.0 pp</strong></td>
+                  <td>1.90</td>
                 </tr>
                 
                 <tr>
@@ -462,7 +462,7 @@
                     </span>
                   </td>
                   <td><strong style="color:#34d399;">+50.0 pp</strong></td>
-                  <td>2.00</td>
+                  <td>1.80</td>
                 </tr>
                 
                 <tr>
@@ -472,11 +472,11 @@
                   <td>30.0% (3/10)</td>
                   <td>
                     <span class="pill" style="border-color:#34d399; color:#34d399;">
-                      70.0% (7/10)
+                      80.0% (8/10)
                     </span>
                   </td>
-                  <td><strong style="color:#34d399;">+40.0 pp</strong></td>
-                  <td>2.50</td>
+                  <td><strong style="color:#34d399;">+50.0 pp</strong></td>
+                  <td>1.80</td>
                 </tr>
                 
                   </tbody>
@@ -526,9 +526,9 @@
                   <td>77.5%</td>
                   <td>0.0%</td>
                   <td>2.5%</td>
-                  <td style="color:#34d399; font-weight:700;">72.5%</td>
-                  <td style="color:#34d399; font-weight:700;">+72.5 pp</td>
-                  <td>1.90</td>
+                  <td style="color:#34d399; font-weight:700;">75.0%</td>
+                  <td style="color:#34d399; font-weight:700;">+75.0 pp</td>
+                  <td>1.75</td>
                 </tr>
                 
                 <tr>
@@ -1038,8 +1038,8 @@ uv run vla-guard list-plugins
 # 2. Launch 5-tab interactive Streamlit dashboard (with Multi-Model / Multi-Env Compare)
 uv run vla-guard dashboard
 
-# 3. Reproduce full 40-task real 3D LIBERO v2.2 ablation on Linux / WSL2 GPU
-VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v22.yaml   bash scripts/run_full40_ablation_libero.sh</pre>
+# 3. Reproduce full 40-task real 3D LIBERO v2.3.1 ablation on Linux / WSL2 GPU
+VLA_GUARD_FULL40_ABLATION_CFG=configs/libero_full40_ablation_v231.yaml   bash scripts/run_full40_ablation_libero.sh</pre>
     </section>
 
     <footer>

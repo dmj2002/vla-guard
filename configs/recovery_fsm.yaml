@@ -32,12 +32,17 @@ watchdog:
   action_mismatch_max_disp_per_step: 0.0005
   enable_confinement_check: true
   confinement_window: 52
-  confinement_max_bbox_diag: 0.055
-  enable_efficiency_check: true
+  confinement_max_bbox_diag: 0.065
+  enable_closed_empty_stall: true
+  closed_empty_window: 26
+  closed_empty_max_gripper: 0.08
+  closed_empty_max_ee_disp: 0.055
+  closed_empty_max_bbox_diag: 0.075
+  enable_efficiency_check: false
   confinement_min_path_length: 0.10
   confinement_max_efficiency: 0.16
   efficiency_max_bbox_diag: 0.10
-  enable_visual_stagnation: true
+  enable_visual_stagnation: false
   visual_stagnation_window: 48
   visual_stagnation_max_diff: 3.0
   visual_stagnation_max_ee_disp: 0.085
@@ -62,8 +67,12 @@ recovery_fsm:
   enable_multi_anchor_escalation: true
   guard_premature_abort: true
   guard_first_attempt_release: true
+  guard_first_attempt_drop: true
+  enable_subgoal_prompt_override: false
   enable_anti_repeat_escalation: true
   repeat_site_radius: 0.065
+  repeat_site_xy_radius: 0.11
+  repeat_site_z_tolerance: 0.14
   pregrasp_hover_clearance: 0.09
   joint_step_limit: 0.08
   joint_tolerance: 0.03
